@@ -81,11 +81,17 @@ llm:
     enabled: true
     reasoning-effort: medium # low / medium / high / max；enabled=false 时请求发 none 关闭
 
+# 知识库（RAG）：默认关闭。打开前先备好 Redis Stack / Redis ≥ 8（内置向量检索）
+# 与一个向量模型（llm.embedding-model），否则启动期直接失败——见 AGENT §7.4。
 rag:
-  top-k: 5
-  chunk-size: 500
-  chunk-overlap: 80
-  index-name: idx:chunk
+  enabled: ${RAG_ENABLED:false}  # true = 允许上传文档并在对话里召回；需配 llm.embedding-model
+  top-k: 5                   # 每次召回几条片段
+  chunk-size: 500            # 切片窗口字符数
+  chunk-overlap: 80          # 相邻窗口重叠字符数，必须小于 chunk-size
+  index-name: idx:chunk      # Redis 向量索引名
+  max-chunks: 400            # 单文档最多切几片；超过拒绝入库，防止一篇大文本写爆 Redis
+  embedding-batch-size: 16   # 一次请求送多少条文本给向量接口
+  embedding-provider: ""     # 空 = 跟 llm.provider；向量与聊天不同厂商时填 llm.providers 里的键
 
 mcp:
   enabled: true

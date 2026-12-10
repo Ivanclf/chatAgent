@@ -35,6 +35,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -104,7 +105,7 @@ class ChatStreamControllerMvcTest {
 
     @Test
     void emitsReasoningContentAndDone() throws Exception {
-        when(chatService.prepare(anyList())).thenReturn(command());
+        when(chatService.prepare(anyList(), anyString())).thenReturn(command());
         doAnswer(invocation -> {
             Consumer<AgentEvent> sink = invocation.getArgument(1);
             sink.accept(new AgentEvent.Reasoning("想"));
@@ -134,8 +135,32 @@ class ChatStreamControllerMvcTest {
     }
 
     @Test
+    void emitsCitationFrameBeforeContent() throws Exception {
+        when(chatService.prepare(anyList(), anyString())).thenReturn(command());
+        doAnswer(invocation -> {
+            Consumer<AgentEvent> sink = invocation.getArgument(1);
+            sink.accept(new AgentEvent.Citation("doc-1", "重启命令是 restart", 0.83));
+            sink.accept(new AgentEvent.Content("答"));
+            sink.accept(new AgentEvent.Done("stop"));
+            return null;
+        }).when(chatService).stream(any(ChatCommand.class), any());
+
+        MvcResult result = perform();
+        MvcResult dispatched = mockMvc.perform(asyncDispatch(result)).andExpect(status().isOk()).andReturn();
+        String body = dispatched.getResponse().getContentAsString(StandardCharsets.UTF_8);
+
+        // 载荷按 AGENT §8 只有 docId / snippet / score；引用必须排在正文之前
+        assertThat(body)
+                .contains("event:citation")
+                .contains("\"docId\":\"doc-1\"")
+                .contains("\"snippet\":\"重启命令是 restart\"")
+                .contains("\"score\":0.83");
+        assertThat(body.indexOf("event:citation")).isLessThan(body.indexOf("event:content"));
+    }
+
+    @Test
     void emitsToolCallAndToolResultFrames() throws Exception {
-        when(chatService.prepare(anyList())).thenReturn(command());
+        when(chatService.prepare(anyList(), anyString())).thenReturn(command());
         doAnswer(invocation -> {
             Consumer<AgentEvent> sink = invocation.getArgument(1);
             sink.accept(new AgentEvent.ToolCallRequested(
@@ -165,7 +190,7 @@ class ChatStreamControllerMvcTest {
 
     @Test
     void upstreamFailureBecomesErrorEvent() throws Exception {
-        when(chatService.prepare(anyList())).thenReturn(command());
+        when(chatService.prepare(anyList(), anyString())).thenReturn(command());
         doThrow(new AgentException(ErrorCode.LLM_UPSTREAM_ERROR))
                 .when(chatService).stream(any(ChatCommand.class), any());
 
@@ -181,7 +206,7 @@ class ChatStreamControllerMvcTest {
 
     @Test
     void unexpectedFailureBecomesInternalErrorEvent() throws Exception {
-        when(chatService.prepare(anyList())).thenReturn(command());
+        when(chatService.prepare(anyList(), anyString())).thenReturn(command());
         doThrow(new IllegalStateException("boom"))
                 .when(chatService).stream(any(ChatCommand.class), any());
 
@@ -197,7 +222,7 @@ class ChatStreamControllerMvcTest {
 
     @Test
     void validationFailureStaysProblemDetail() throws Exception {
-        when(chatService.prepare(anyList()))
+        when(chatService.prepare(anyList(), anyString()))
                 .thenThrow(new AgentException(ErrorCode.CHAT_MESSAGES_INVALID, "messages 不能为空"));
 
         mockMvc.perform(post("/api/v1/chat/stream")
@@ -212,7 +237,7 @@ class ChatStreamControllerMvcTest {
 
     @Test
     void pumpThreadSeesTheRequestUserContext() throws Exception {
-        when(chatService.prepare(anyList())).thenReturn(command());
+        when(chatService.prepare(anyList(), anyString())).thenReturn(command());
         AtomicReference<String> seenInPump = new AtomicReference<>();
         doAnswer(invocation -> {
             // ThreadLocal 不跨线程：控制器必须把 userId 显式带进来，否则工具审计日志里是空的

@@ -74,4 +74,12 @@ class AuthConfigTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("AUTH_TOKEN_MISSING"));
     }
+
+    @Test
+    void knowledgeEndpointsRequireTokenEvenThoughTheyAreStubs() throws Exception {
+        // 占位接口也要先鉴权：否则「还没实现」会变成任何人都能探的知识库入口
+        mockMvc.perform(get("/api/v1/knowledge/documents"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTH_TOKEN_MISSING"));
+    }
 }

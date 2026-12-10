@@ -34,7 +34,11 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(AgentException.class)
     public ResponseEntity<ProblemDetail> handleAgent(AgentException ex) {
         ErrorCode code = ex.errorCode();
-        if (code.isServerSide()) {
+        if (code == ErrorCode.NOT_IMPLEMENTED) {
+            // 501 是「预留接口还没实现」，不是故障：客户端探路、文档滞后都可能踩到，
+            // 按 5xx 记 error + 堆栈会把日志刷满，也掩盖真正需要修的服务端错误。
+            log.warn("接口未实现 {}：{}", code, ex.getMessage());
+        } else if (code.isServerSide()) {
             log.error("业务异常 {}：{}", code, ex.getMessage(), ex.getCause() == null ? ex : ex.getCause());
         } else {
             log.warn("业务异常 {}：{}", code, ex.getMessage());

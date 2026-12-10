@@ -32,6 +32,7 @@
         <java-jwt.version>4.4.0</java-jwt.version>
         <mcp-sdk.version>0.14.1</mcp-sdk.version>
         <poi.version>5.4.1</poi.version>
+        <pdfbox.version>3.0.3</pdfbox.version>
     </properties>
     <dependencies>
         <!-- Web：保持 Spring MVC，不用 WebFlux -->
@@ -78,11 +79,25 @@
             <version>${mcp-sdk.version}</version>
         </dependency>
 
-        <!-- doc/docx 解析 -->
+        <!-- doc/docx/xls/xlsx 解析 -->
         <dependency>
             <groupId>org.apache.poi</groupId>
             <artifactId>poi-ooxml</artifactId>
             <version>${poi.version}</version>
+        </dependency>
+
+        <!-- 二进制 .doc（HWPF）与 .xls（HSSF 之外的旧格式）所需的 scratchpad 模块；POI 5 起不在 poi-ooxml 里 -->
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi-scratchpad</artifactId>
+            <version>${poi.version}</version>
+        </dependency>
+
+        <!-- PDF 文本提取（PDFBox 3）；只抽文本，不做渲染，不需要字体包之外的额外依赖 -->
+        <dependency>
+            <groupId>org.apache.pdfbox</groupId>
+            <artifactId>pdfbox</artifactId>
+            <version>${pdfbox.version}</version>
         </dependency>
 
         <!-- 生成 application.yml 配置元数据，IDE 里能提示、能校验 -->

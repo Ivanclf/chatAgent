@@ -31,8 +31,8 @@ import java.util.concurrent.Executor;
  * 对话接口：同步 {@code POST /api/v1/chat} 与流式 {@code POST /api/v1/chat/stream}。
  *
  * <p>鉴权由 {@code AuthInterceptor} 统一负责（两条路径都不在白名单里）。
- * 对话本身无状态（不落库、不拼 RAG）；{@code userId} 只在流式路径取一次，
- * 用于把工具审计日志的用户绑定到推流线程（见 {@link #pump}）。
+ * 对话本身无状态（不落库），但 <b>RAG 召回按用户隔离</b>：两条路径都要从鉴权上下文取
+ * {@code userId}，知识库只查这个人名下的文档。流式路径还要把它带进推流线程（见 {@link #pump}）。
  *
  * <p><b>流式的两条边界</b>：
  * <ul>
@@ -72,25 +72,27 @@ public class ChatController {
         this.sseProperties = Objects.requireNonNull(sseProperties, "SseProperties 不能为空");
     }
 
-    /** 同步对话：一次返回完整答案。 */
+    /** 同步对话：一次返回完整答案（含引用）。 */
     @PostMapping(produces = MediaType.APPLICATION_JSON_VALUE)
     public ChatResponse chat(@Valid @RequestBody ChatRequest request, HttpServletResponse response) {
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
-        return ChatResponse.of(chatService.chat(request.toMessages()));
+        // RAG 召回按用户隔离：userId 只能来自鉴权上下文，不能来自请求体
+        String userId = UserContext.requireUserId();
+        return ChatResponse.of(chatService.chat(request.toMessages(), userId));
     }
 
     /**
-     * 流式对话：先校验，再把整条流交给一条虚拟线程，立即返回 emitter。
+     * 流式对话：先校验（并召回资料），再把整条流交给一条虚拟线程，立即返回 emitter。
      *
      * <p>返回的 {@link SseEmitter} 由 Spring MVC 的异步机制收尾，控制器线程不参与推流。
      */
     @PostMapping(path = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter stream(@Valid @RequestBody ChatRequest request, HttpServletResponse response) {
-        // 校验放在创建 emitter 之前：失败仍是 400，而不是 200 + error 事件
-        ChatCommand command = chatService.prepare(request.toMessages());
-        // 推流在另一条虚拟线程上跑，ThreadLocal 不会跟过去：在这里取好，交给 pump 线程绑定。
-        // 工具审计日志（ToolExecutor）要从 UserContext 读 userId，不修就是空的。
+        // 推流在另一条虚拟线程上跑，ThreadLocal 不会跟过去：在这里取好，既给 prepare 用，
+        // 也交给 pump 线程绑定（工具审计日志要从 UserContext 读 userId，不修就是空的）。
         String userId = UserContext.requireUserId();
+        // 校验放在创建 emitter 之前：失败仍是 400，而不是 200 + error 事件
+        ChatCommand command = chatService.prepare(request.toMessages(), userId);
 
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         response.setHeader(HEADER_ACCEL_BUFFERING, "no");

@@ -51,6 +51,14 @@ public enum ErrorCode {
     /** Accept 协商失败：客户端只要 XML，而服务端只能给出 JSON。 */
     NOT_ACCEPTABLE(HttpStatus.NOT_ACCEPTABLE, "无法以客户端接受的格式返回响应"),
 
+    /**
+     * 路由已定义、功能尚未开放（目前是知识库的三条接口）。
+     *
+     * <p>用 501 而不是 404：404 会让客户端以为路径拼错了、去改 URL；501 明确表示
+     * 「接口在这里，但还没实现」。等 embedding 模型接入后这三条路径会切到真实实现。
+     */
+    NOT_IMPLEMENTED(HttpStatus.NOT_IMPLEMENTED, "功能未实现"),
+
     // ---------- 对话 ----------
 
     /** {@code messages[]} 结构不合法：为空、最后一条不是 user、缺 role/content。 */
@@ -94,6 +102,14 @@ public enum ErrorCode {
 
     /** 文件能识别格式但解析不出来（加密、损坏、纯图片 PDF）。 */
     DOC_PARSE_FAILED(HttpStatus.BAD_REQUEST, "文件解析失败"),
+
+    /**
+     * 文档能解析，但切分后的片段数超过 {@code rag.max-chunks}。
+     *
+     * <p>与 {@link #PAYLOAD_TOO_LARGE} 分开：那个是上传体积超限，这个是「体积没超，
+     * 但内容足以写出成千上万条向量」——后者更常见于纯文本，拦在入库前比写满 Redis 再回滚便宜。
+     */
+    DOC_TOO_LARGE(HttpStatus.PAYLOAD_TOO_LARGE, "文档内容过大，无法入库"),
 
     /** 文档不存在，或属于别的用户（两种情况返回同一码，不暴露他人数据是否存在）。 */
     DOC_NOT_FOUND(HttpStatus.NOT_FOUND, "文档不存在"),

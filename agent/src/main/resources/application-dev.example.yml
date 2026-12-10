@@ -20,6 +20,24 @@ llm:
       # 本机开发 key：复制本文件为 application-dev.yml 后换成真实值；
       # 占位符不改的话 /chat 会被上游判 401。
       api-key: sk-change-me
+  # 知识库（M7-2）。DeepSeek 没有 /embeddings，所以向量要么换一家 OpenAI 兼容厂商，
+  # 要么把 base-url 指到本地（Ollama / vLLM）。打开前先确认 Redis 是 Stack 或 ≥ 8：
+  #   docker run -d -p 6379:6379 redis/redis-stack-server:latest
+  # embedding-model: bge-m3
+  # embedding-dim: 1024          # 必须与索引维度一致；换模型要重建索引
+
+# 聊天与向量不是同一家时，在 llm.providers 下加一个厂商键，再让 rag 指向它
+# llm:
+#   embedding-model: BAAI/bge-m3
+#   embedding-dim: 1024
+#   providers:
+#     siliconflow:
+#       enabled: true
+#       base-url: https://api.siliconflow.cn/v1
+#       api-key: ${SILICONFLOW_API_KEY}
+# rag:
+#   enabled: true
+#   embedding-provider: siliconflow
 
 # MCP 外部工具（M6）：只列白名单，别把整个 server 的工具集都放给模型。
 # Windows 用 npx.cmd；Linux/macOS 用 npx。首次启动会下载包，需要网络。

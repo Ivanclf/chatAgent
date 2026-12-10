@@ -45,6 +45,19 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    void notImplementedMapsTo501WithItsOwnCode() {
+        // 占位接口用 501 而不是 404：客户端要能区分「路径写错」和「功能还没开」
+        ResponseEntity<ProblemDetail> response = handler.handleAgent(new AgentException(
+                ErrorCode.NOT_IMPLEMENTED, "上传文档入库尚未实现：知识库需要 embedding 模型，接入后开放"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_IMPLEMENTED);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().getStatus()).isEqualTo(501);
+        assertThat(response.getBody().getProperties()).containsEntry("code", "NOT_IMPLEMENTED");
+        assertThat(response.getBody().getDetail()).contains("embedding");
+    }
+
+    @Test
     void unauthenticatedResponseCarriesBearerChallenge() {
         // RFC 6750：401 要告诉客户端该用哪种方案补凭证
         ResponseEntity<ProblemDetail> response =

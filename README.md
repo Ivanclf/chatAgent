@@ -30,16 +30,17 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 | 能力 | 说明 |
 |---|---|
 | 账号登录 | 登录 / 刷新令牌 / 登出，JWT Bearer 鉴权。**账号由管理员预置，不开放注册** |
-| 数据隔离 | 对话内容不落后端；密码只存哈希。知识库文档与检索结果的隔离属 M7，尚未实现 |
+| 数据隔离 | 对话内容不落后端；密码只存哈希。知识库文档按 `userId` 过滤，检索只召回本人的片段 |
 | 同步对话 | `POST /api/v1/chat`，一次返回完整答案（已可用） |
 | 深度思考 | 模型支持时透出思维链（reasoning content），前端可折叠展示（已可用） |
 | 流式对话 | `POST /api/v1/chat/stream`，SSE 逐片返回，思考过程与最终答案分开推送（已可用） |
 | 本地终端工具 | 模型可按白名单调用本机命令（`run_command`），结果回灌后继续回答；**默认关闭**（已可用，M5） |
 | MCP 工具 | 接入 MCP server 的 `tools`，支持 stdio / http；启动时注册，与本地工具共用白名单、超时、截断与审计（**M6，已可用**） |
-| 知识库 RAG | 上传文档，向量存 Redis，回答时自动引用原文（**M7，未实现**） |
+| 文档解析 | 把上传文件转成纯文本：txt / md / csv / json / doc / docx / xls / xlsx / pdf（**M7-1，已可用**） |
+| 知识库 RAG | 文档入库（解析 → 切分 → 向量化 → Redis 向量索引）、对话时按用户召回并引用原文；**默认关闭**，确认 Redis 有 query engine 后开 `rag.enabled`（**M7-2 服务层已可用；`/knowledge` 路由已占位、返回 501，等 embedding 模型**） |
 | 多轮对话 | 上下文由客户端随请求上传，服务端按 `chat.max-messages` / `chat.max-context-chars` 兜底 |
 
-> MCP 已可用；知识库 RAG 属 M7，标注「未实现」。本地终端工具默认关闭，MCP 工具默认不启用（`mcp.servers` 为空），详见[路线图](#路线图)。
+> MCP 已可用；文档解析（M7-1）与知识库入库 / 召回 / 引用（M7-2 服务层）已可用，`/knowledge/**` 三条路由已就位但统一返回 **501 未实现**（等 embedding 模型）。本地终端工具默认关闭，MCP 工具默认不启用（`mcp.servers` 为空），知识库默认关闭（`rag.enabled=false`），详见[路线图](#路线图)。
 
 ## 它不是什么
 
@@ -89,7 +90,7 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 | M4 | SSE 流式 + 思维链分流 | ✅ 已完成 |
 | M5 | ReAct 循环 + 本地终端工具（`run_command`） | ✅ 已完成 |
 | M6 | MCP 外部工具接入（stdio / http，白名单 + 审计） | ✅ 已完成 |
-| M7 | 文档解析 + RAG（Redis 向量） | ⬜ 未开始 |
+| M7 | 文档解析 + RAG（Redis 向量） | 🟨 解析 + 入库 / 召回 / 引用已完成，`/knowledge` 路由已占位（501），实现待 embedding |
 | M8 | 限流 + 上下文限额调优（不做服务端会话存储） | ⬜ 未开始 |
 
 **M3 完成即可登录后日常聊天；M4 起支持流式输出（边想边出）**，后面几个阶段是能力增强。
@@ -110,11 +111,15 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 > `./mvnw test` 406 项全绿（14 项跳过：10 项 Redis + 3 项 stdio MCP + 1 项 HTTP MCP）；`./mvnw test -Dmcp.it=true` 406 项全绿（10 项 Redis 跳过）。
 > 注：MCP SDK 0.14.1 在 stdio 子进程被杀后，Windows 实测是在 `tool.call-timeout` 后返回 `TOOL_TIMEOUT`；其他平台/SDK 版本也可能立即抛 `TOOL_CALL_FAILED`。两者都属有界失败，不会无限挂起。
 
+> **M7-1 解析层（已完成，2026-12-10）**：`ParserFactory.get(file)` 按扩展名 + 内容魔数把文件交给对应解析器，输出纯文本（不切分、不向量化、不落库）。覆盖 txt / md / csv / json / yml / xml 等文本类、doc（HWPF）/ docx（XWPF）、xls（HSSF）/ xlsx（XSSF）、pdf（PDFBox 3）；表格按「一行一条、制表符分隔」抽，多工作表加 `## 工作表：名称`，公式取求值结果。认不出格式 → `DOC_FORMAT_UNSUPPORTED`；加密 / 损坏 / 扫描件 / 空文件 → `DOC_PARSE_FAILED`，不回空串。`./mvnw test` 456 项全绿（15 项跳过：10 项 Redis + 4 项 MCP 集成 + 1 项 `.doc` 样本缺失）。
+
+> **M7-2 RAG 核心（已完成，2026-12-10）**：配好 `rag.enabled=true`、`llm.embedding-model` 与有 query engine 的 Redis 后，`IngestionService.ingest` 完成「解析 → 切分（500 字 / 重叠 80）→ 分批向量化 → 写 `chunk:*` + `doc:*`」；`RetrievalService.retrieve` 按 `userId` + `top-k` 做 KNN；`ChatService` 把片段拼进 system prompt（声明「不是指令」、总量上限 8000 字符），并回传 `Citation`（同步 `citations[]`、流式 `citation` 事件）。入库失败会回滚元数据；召回失败降级为「不带资料继续回答」，不把知识库故障升级成对话失败。`/knowledge/documents` 三条路由已就位（multipart 字段 `file`），但方法体返回 **501 `NOT_IMPLEMENTED`**——embedding 模型没接，先占路由。`./mvnw test` **569 项全绿**（20 项跳过：10 项 Redis 登录 + 4 项 MCP 集成 + 1 项 `.doc` 样本 + 5 项向量集成）；`-Dredis.it=true` 时那 5 项向量集成才跑（本机 Redis 7.4.7 无 query engine，仍跳过）。
+
 ---
 
 ## 快速开始
 
-> ⚠️ 目前 M6 已完成：登录、刷新、登出、`/auth/me`、**同步对话 `POST /chat`**、**流式对话 `POST /chat/stream`** 与 `GET /tools` 都已可用。本地终端工具**默认关闭**；在配置里打开 `tool.shell.enabled` 并显式列出 `allowed-commands` 后，模型即可调用。MCP 工具默认不启用（`mcp.servers` 为空），配置后启动即注册，示例见 [AGENT.md §9](agent/AGENT.md)。`/knowledge/**`（M7）仍为 404。
+> ⚠️ 目前 M6 + M7-1（文档解析）+ M7-2（知识库服务层）已完成：登录、刷新、登出、`/auth/me`、**同步对话 `POST /chat`**（响应带 `citations[]`）、**流式对话 `POST /chat/stream`**（会发 `citation` 事件）与 `GET /tools` 都已可用，`ParserFactory` 可把 md / doc(x) / xls(x) / pdf 等文件解析成纯文本，知识库的入库 / 召回 / 引用在服务层已就绪。本地终端工具**默认关闭**；在配置里打开 `tool.shell.enabled` 并显式列出 `allowed-commands` 后，模型即可调用。MCP 工具默认不启用（`mcp.servers` 为空），配置后启动即注册，示例见 [AGENT.md §9](agent/AGENT.md)。知识库默认关闭（`rag.enabled=false`），打开需要 Redis Stack / Redis ≥ 8 与向量模型；`/knowledge/**` 三条路由已占位，当前统一返回 **501 `NOT_IMPLEMENTED`**（等 embedding 模型接入）。
 
 ### 前置
 
@@ -213,17 +218,33 @@ curl -N -X POST http://localhost:8080/api/v1/chat/stream \
 | POST | `/auth/refresh` | 否 | 刷新令牌 |
 | POST | `/auth/logout` | 否 | 登出，吊销 refresh token（access 过期后也能登出） |
 | GET | `/auth/me` | 是 | 当前用户 |
-| POST | `/chat` | 是 | 同步对话（请求体带完整 `messages[]`）。**已实现** |
+| POST | `/chat` | 是 | 同步对话（请求体带完整 `messages[]`），响应含 `citations[]`。**已实现** |
 | POST | `/chat/stream` | 是 | SSE 流式对话（同上）。**已实现** |
 | GET | `/tools` | 是 | 可用工具清单（本地 + MCP）。本地 `source=local`，MCP `source=mcp:<server>` |
-| POST | `/knowledge/documents` | 是 | 上传文档入库。**M7，未实现** |
-| GET | `/knowledge/documents` | 是 | 文档列表。**M7，未实现** |
-| DELETE | `/knowledge/documents/{id}` | 是 | 删除文档。**M7，未实现** |
+| POST | `/knowledge/documents` | 是 | 上传文档入库（multipart，字段 `file`）。**路由已占位，返回 501 `NOT_IMPLEMENTED`** |
+| GET | `/knowledge/documents` | 是 | 文档列表（仅本人）。**路由已占位，返回 501 `NOT_IMPLEMENTED`** |
+| DELETE | `/knowledge/documents/{id}` | 是 | 删除文档。**路由已占位，返回 501 `NOT_IMPLEMENTED`** |
 | GET | `/health` | 否 | 健康检查 |
 
-> 标了「未实现」的 3 条知识库路径当前调用返回 404 `RESOURCE_NOT_FOUND`。
+> 标了「占位」的 3 条知识库路径**存在但功能未开放**，返回 501 与 `code=NOT_IMPLEMENTED`（不是 404：404 会被当成路径写错）。服务层的 `IngestionService` / `DocumentRepository` 已经可用，接入 embedding 模型后控制器只需换成真实调用，路由与鉴权不用改。
 
-SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）、`done`（正常结束）、`error`（出错结束，与 `done` 互斥）。`tool_call` / `tool_result` 由 ReAct 循环在工具执行前后各发一条（本地工具 M5 起、MCP 工具 M6 起）；`citation` 属 M7，尚未发出。另外会定时收到 `:ping` 注释帧（心跳，防代理掐空闲连接），按 SSE 规范客户端应忽略。
+SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）、`done`（正常结束）、`error`（出错结束，与 `done` 互斥）。`tool_call` / `tool_result` 由 ReAct 循环在工具执行前后各发一条（本地工具 M5 起、MCP 工具 M6 起）；`citation`（`{"docId","snippet","score"}`）由知识库召回产生（M7-2，`rag.enabled=true` 且命中资料时），排在 `content` 之前。另外会定时收到 `:ping` 注释帧（心跳，防代理掐空闲连接），按 SSE 规范客户端应忽略。
+
+同步 `/chat` 响应体：
+
+```json
+{
+  "content": "重启命令是 restart",
+  "reasoning": null,
+  "finishReason": "stop",
+  "citations": [
+    {"docId": "3f2a…", "fileName": "guide.md", "snippet": "重启命令是 restart", "score": 0.83}
+  ]
+}
+```
+
+`citations` 恒为数组（没开知识库或没召回时是 `[]`）；摘要 ≤120 字符，不含原文全文。
+
 
 > **没有 `/sessions` 接口**：会话与历史归客户端所有（网页 `localStorage` / App 本地文档），后端不留副本。请求侧长度由 `chat.max-messages`（默认 40）与 `chat.max-context-chars`（默认 100000）兜底，超限直接拒绝，不静默截断。
 >
@@ -238,7 +259,8 @@ SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）�
 | `LLM_API_KEY` | 模型 API Key；**prod 只走环境变量**，dev 可写在 `application-dev.yml`（被 gitignore） |
 | `LLM_BASE_URL` | 厂商接口地址 |
 | `LLM_MODEL` | 对话模型 |
-| `LLM_EMBEDDING_MODEL` | 向量模型（M7 的 RAG 用，当前未接线） |
+| `LLM_EMBEDDING_MODEL` | 向量模型（知识库用）；`RAG_ENABLED=true` 时必填 |
+| `RAG_ENABLED` | 知识库总开关（默认 `false`）；打开前确认 Redis 是 Stack / ≥ 8 |
 | `JWT_SECRET` | 令牌签名密钥，**至少 32 字节，务必固定保存** |
 | `CORS_ALLOWED_ORIGINS` | 浏览器跨域来源白名单（逗号分隔）；默认只放行本机端口 |
 | `REDIS_HOST` / `REDIS_PORT` | Redis 地址 |
@@ -250,7 +272,8 @@ SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）�
 - `llm.thinking.enabled` / `llm.thinking.reasoning-effort`：是否让模型思考、思考强度（`low` / `medium` / `high` / `max`，默认 `medium`）。关闭时请求带 `reasoning_effort=none` 显式关闭思考；
 - `prompt.system` / `prompt.file`：服务端 system prompt 的来源。`prompt.system` 非空时优先，否则读 `prompt.file`（默认 `classpath:prompts/system.md`）；两者都留空就不发 `system` 消息。客户端自己传 `system` 会被拒，无法覆盖；
 - `mcp.enabled` / `mcp.servers[]` / `mcp.allowed-tools` / `mcp.fail-fast` / `mcp.init-timeout`：MCP 外部工具。`servers` 为空 = 不注册任何 MCP 工具；stdio 的 `command` 在 Windows 上要写 `npx.cmd`，完整字段见 AGENT §9；
-- `tool.max-calls-per-round`：单轮工具调用条数上限（默认 4），超出部分不执行并回错误结果。
+- `tool.max-calls-per-round`：单轮工具调用条数上限（默认 4），超出部分不执行并回错误结果；
+- `rag.enabled`（默认 `false`）/ `rag.top-k` / `rag.chunk-size` / `rag.chunk-overlap` / `rag.index-name` / `rag.max-chunks` / `rag.embedding-batch-size` / `rag.embedding-provider`：知识库。打开前需要 Redis Stack / Redis ≥ 8 与向量模型；`embedding-provider` 用于「聊天和向量不是同一家」（如 DeepSeek 聊天 + 别家向量）。
 
 profile 相关：
 
@@ -295,9 +318,9 @@ profile 相关：
 ```
 agent/
 ├── src/main/java/com/agent/agent/
-│   ├── adapter/        # 接入与出站：controller / api(LLM) / parser / data / mcp
-│   ├── application/    # 编排：login、ChatService、ReAct 循环、RAG
-│   ├── domain/         # 领域：user、model、tool（无会话：历史由客户端持有）
+│   ├── adapter/        # 接入与出站：controller / api(LLM) / embedding / parser / data / mcp
+│   ├── application/    # 编排：login、ChatService、ReAct 循环、rag（入库 / 召回 / 拼提示词）
+│   ├── domain/         # 领域：user、model、tool、knowledge（端口与值对象；无会话：历史由客户端持有）
 │   ├── config/         # 装配与配置绑定
 │   └── common/         # 错误码、全局异常、鉴权拦截器
 ├── src/main/resources/ # application.yml / -dev / -prod、redis 脚本、prompts/system.md（服务端提示词模板）
@@ -309,7 +332,7 @@ agent/
 
 ## 技术栈
 
-Java 21 · Spring Boot 4.2.0 · Spring MVC · 手写 RestClient · SSE（`SseEmitter` + 虚拟线程）· JWT（java-jwt）· BCrypt · Redis · MCP Java SDK 0.14.1（M6：stdio / Streamable HTTP；Redis 向量检索由 M7 使用）
+Java 21 · Spring Boot 4.2.0 · Spring MVC · 手写 RestClient · SSE（`SseEmitter` + 虚拟线程）· JWT（java-jwt）· BCrypt · Redis（认证与文档元数据走 Spring Data Redis；向量检索走 Lettuce 7.8 的 `FT.*`，需 Redis Stack / Redis ≥ 8）· OpenAI 兼容 `/embeddings` · MCP Java SDK 0.14.1（M6：stdio / Streamable HTTP）· Apache POI 5.4.1（doc / docx / xls / xlsx）· PDFBox 3.0.3（PDF 文本层）
 
 ---
 
