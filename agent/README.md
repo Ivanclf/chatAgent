@@ -1,0 +1,281 @@
+# chatAgent
+
+> 自建的聊天 Agent 后端：把订阅的 API Key 变成你自己的 AI 服务，本地网页和手机 App 直接调用。
+
+**状态：骨架期** —— 项目结构与接口契约已定，登录/用户目录已建，业务逻辑尚未实现，**当前无法直接运行使用**。进度见[路线图](#路线图)。
+
+---
+
+## 为什么做这个
+
+DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己的浏览器里用。
+
+这个项目把同样的大模型能力搬到**你自己的服务器**上：
+
+- 用**订阅的 API Key**（按量计费）替代网页端的免费额度，不再受网页限额约束；
+- 后端跑在服务器上，**本地网页、手机 App、命令行**都能调同一个地址，多端共享一份 Key；
+- 带**账号登录**，家人或小团队成员各用各的会话与知识库，互不干扰；
+- 顺手把网页端没有的能力做上去——思维链流式输出、MCP 外部工具、私有知识库检索（RAG）。
+
+简单说：**网页端能聊的，它都能聊；网页端没有的，它多出来。**
+
+---
+
+## 它是什么
+
+一个 Spring Boot 后端服务，对外提供 RESTful API + SSE 流式接口，带 JWT 登录鉴权。
+
+| 能力 | 说明 |
+|---|---|
+| 账号登录 | 登录 / 刷新令牌 / 登出，JWT Bearer 鉴权。**账号由管理员预置，不开放注册** |
+| 数据隔离 | 会话、知识库、检索结果均按用户隔离 |
+| 流式对话 | SSE 逐字返回，思考过程与最终答案分开推送 |
+| 深度思考 | 模型支持时透出思维链（reasoning content），前端可折叠展示 |
+| MCP 工具 | 接入 MCP 协议的外部工具/资源，让模型能查文件、访问接口 |
+| 知识库 RAG | 上传文档，向量存 Redis，回答时自动引用原文 |
+| 多轮会话 | 会话持久化，支持上下文窗口管理 |
+
+## 它不是什么
+
+- **不是**网页端 UI：本项目只做后端，前端（网页 / App）由你另行实现
+- **不是**开放注册的服务：没有注册入口，账号靠配置文件预置，适合自用与熟人小圈子
+- **不是**面向公网的 SaaS：**没有**计费、配额、权限分级、第三方登录
+- **不是**模型的替代品：它只是大模型之上的一层编排，算力仍来自你订阅的厂商
+
+---
+
+## 架构
+
+```
+本地网页 / 手机 App / curl
+          │  HTTP + SSE  (Authorization: Bearer <token>)
+          ▼
+┌────────────────────────────────────┐
+│   chatAgent 后端（你的服务器）      │
+│                                    │
+│   接入层   鉴权拦截 → SSE / REST    │
+│   编排层   登录 · ReAct 推理循环    │
+│   能力层   思维链 · MCP · RAG       │
+│   适配层   LLM API · Redis · MCP    │
+└────────────────────────────────────┘
+          │
+          ▼
+   DeepSeek / 其他 OpenAI 兼容 API
+```
+
+分层遵循端口-适配器：领域层不依赖框架，LLM 调用是**手写 `RestTemplate`**，不引入 Spring AI，行为完全可控。
+
+登录部分刻意只用了 `spring-security-crypto`（密码哈希）和 `java-jwt`（令牌签发），没有引入完整的 Spring Security，避免为一件 Bearer 校验的事背上整套 filter chain。
+
+细节设计见 [AGENT.md](AGENT.md)。
+
+---
+
+## 路线图
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| M0 | 依赖与配置、profile 拆分、RestTemplate 装配、启动可跑 | ⬜ 未开始 |
+| M1 | 领域模型（用户、消息、工具）、错误码体系 | ⬜ 未开始 |
+| M2 | 登录鉴权：预置账号、登录、JWT | ⬜ 未开始 |
+| M3 | 单轮同步对话 `POST /chat` | ⬜ 未开始 |
+| M4 | SSE 流式 + 思维链分流 | ⬜ 未开始 |
+| M5 | ReAct 循环 + 本地工具 | ⬜ 未开始 |
+| M6 | MCP 外部工具接入 | ⬜ 未开始 |
+| M7 | 文档解析 + RAG（Redis 向量） | ⬜ 未开始 |
+| M8 | 会话持久化、限流 | ⬜ 未开始 |
+
+**M3 完成即可登录后日常聊天**，后面几个阶段是能力增强。
+
+---
+
+## 快速开始
+
+> ⚠️ 当前代码尚不可用，以下为 M3 完成后的目标形态。
+
+### 前置
+
+- JDK 21
+- Redis Stack 或 Redis ≥ 8（RAG 需要内置向量检索，普通 Redis 不行）
+- 一个兼容 OpenAI 协议的 API Key（DeepSeek、通义、vLLM、Ollama 均可）
+
+### 配置账号
+
+项目**没有注册接口**，账号在 profile 配置里预置，启动时自动写入 Redis。
+
+`application-dev.yml`：
+
+```yaml
+auth:
+  bootstrap-users:
+    - username: alice
+      password: dev-password
+      role: ADMIN
+```
+
+`application-prod.yml` 里密码走环境变量，不要写明文：
+
+```yaml
+auth:
+  bootstrap-users:
+    - username: alice
+      password: ${ALICE_PASSWORD}
+      role: ADMIN
+```
+
+预置采用 `SETNX`：**已存在的用户名会跳过，不覆盖、不重置密码**。要加人就在配置里加一条再重启；要改密码得直接改 Redis。
+
+### 环境变量
+
+```bash
+export LLM_API_KEY=sk-xxxxxxxxxxxx
+export LLM_BASE_URL=https://api.deepseek.com
+export LLM_MODEL=deepseek-chat
+export JWT_SECRET=$(openssl rand -base64 32)   # 至少 32 字节，且要固定保存
+```
+
+### 启动
+
+```bash
+./mvnw spring-boot:run -Dspring-boot.run.profiles=dev
+```
+
+默认监听 `8080`。
+
+### 登录并开始聊天
+
+```bash
+# 登录，拿到 accessToken
+curl -X POST http://localhost:8080/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice","password":"dev-password"}'
+```
+
+同步对话：
+
+```bash
+curl -X POST http://localhost:8080/api/v1/chat \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer <accessToken>' \
+  -d '{"message":"你好"}'
+```
+
+流式对话（可看到思考过程）：
+
+```bash
+curl -N -X POST http://localhost:8080/api/v1/chat/stream \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer <accessToken>' \
+  -d '{"message":"解释一下快速排序"}'
+```
+
+---
+
+## API 速览
+
+统一前缀 `/api/v1`。除 `login` 与 `refresh` 外，全部需要 `Authorization: Bearer <token>`。
+
+| 方法 | 路径 | 鉴权 | 说明 |
+|---|---|---|---|
+| POST | `/auth/login` | 否 | 登录，返回 access + refresh |
+| POST | `/auth/refresh` | 否 | 刷新令牌 |
+| POST | `/auth/logout` | 是 | 登出，吊销 refresh token |
+| GET | `/auth/me` | 是 | 当前用户 |
+| POST | `/chat` | 是 | 同步对话 |
+| POST | `/chat/stream` | 是 | SSE 流式对话 |
+| GET | `/sessions` | 是 | 会话列表 |
+| GET | `/sessions/{id}` | 是 | 会话详情 |
+| DELETE | `/sessions/{id}` | 是 | 删除会话 |
+| GET | `/tools` | 是 | 可用工具清单 |
+| POST | `/knowledge/documents` | 是 | 上传文档入库 |
+| GET | `/knowledge/documents` | 是 | 文档列表 |
+| DELETE | `/knowledge/documents/{id}` | 是 | 删除文档 |
+| GET | `/health` | 否 | 健康检查 |
+
+SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）、`tool_call`、`tool_result`、`citation`、`done`、`error`。
+
+> `/chat/stream` 和其他接口一样用 Bearer 头鉴权——token 在建连时校验一次，流本身不再带凭证，所以不需要 `?token=` 之类的兜底。前端用 `fetch` 读响应流即可；浏览器原生 `EventSource` 只支持 GET 且不能加请求头，不适用。
+
+---
+
+## 配置项
+
+| 环境变量 | 说明 |
+|---|---|
+| `LLM_API_KEY` | 模型 API Key，**仅通过环境变量注入** |
+| `LLM_BASE_URL` | 厂商接口地址 |
+| `LLM_MODEL` | 对话模型 |
+| `LLM_EMBEDDING_MODEL` | 向量模型（RAG 用） |
+| `JWT_SECRET` | 令牌签名密钥，**至少 32 字节，务必固定保存** |
+| `REDIS_HOST` / `REDIS_PORT` | Redis 地址 |
+| `MCP_REMOTE_URL` | 远程 MCP 服务地址（可选） |
+
+profile 相关：
+
+| 文件 | 用途 |
+|---|---|
+| `application.yml` | 公共配置 |
+| `application-dev.yml` | 开发档：预置测试账号（可写明密码）、DEBUG 日志 |
+| `application-prod.yml` | 生产档：预置账号密码走环境变量 |
+
+完整配置说明见 [AGENT.md §9](AGENT.md)。
+
+---
+
+## ⚠️ 安全提醒（部署前必读）
+
+**这个后端持有你的 API Key 和用户密码哈希。一旦暴露在公网上，风险比不登录时更大。**
+
+手机 App 要访问家里的服务器，常见做法有两种：
+
+| 方案 | 做法 | 安全性 |
+|---|---|---|
+| **推荐** | 用 Tailscale / WireGuard 组虚拟内网，手机入网后访问内网地址 | 高，服务不暴露公网 |
+| 次选 | 反向代理（Nginx / Caddy）+ HTTPS + 限流 | 中，取决于配置 |
+
+即便有了登录，**仍然不要**把 `8080` 端口直接映射到公网：登录接口会被撞库，明文 HTTP 会泄露 token。
+
+其他约定：
+
+- `LLM_API_KEY` 与 `JWT_SECRET` 只走环境变量，不写进 `application.yml`，不提交到仓库；
+- **`application-dev.yml` 里如果写了明文测试密码，不要提交到公开仓库**，或直接改用环境变量；
+- `JWT_SECRET` 一旦更换，所有已签发 token 立即失效，用户需重新登录；
+- 建议给模型 API Key 设置消费上限，异常时能及时止损；
+- 登录失败次数有锁定保护（默认 5 次锁 15 分钟），可调。
+
+> 请注意区分：登录模块**目录已建、代码未实现**，路线图 M2 才落地。在那之前项目没有任何鉴权。
+
+---
+
+## 项目结构
+
+```
+agent/
+├── src/main/java/com/agent/agent/
+│   ├── adapter/        # 接入与出站：controller / api(LLM) / parser / data / mcp
+│   ├── application/    # 编排：login、ChatService、ReAct 循环、RAG
+│   ├── domain/         # 领域：user、model、tool、session
+│   ├── config/         # 装配与配置绑定
+│   └── common/         # 错误码、全局异常、鉴权拦截器
+├── src/main/resources/ # application.yml / -dev / -prod、提示词模板
+├── AGENT.md            # 架构与开发规范（给 AI 编码用）
+└── README.md           # 本文
+```
+
+---
+
+## 技术栈
+
+Java 21 · Spring Boot 4.2.0 · Spring MVC · 手写 RestTemplate · JWT（java-jwt）· BCrypt · Redis（向量检索）· MCP Java SDK
+
+---
+
+## 文档
+
+- [AGENT.md](AGENT.md) —— 架构设计、目录职责、接口契约、开发里程碑与编码规范
+
+---
+
+## 说明
+
+仅供个人自用与学习。使用第三方模型 API 时请遵守对应厂商的服务条款。

@@ -1,3 +1,5 @@
 spring:
   application:
     name: agent
+  profiles:
+    active: dev
