@@ -3,6 +3,7 @@
 > 聊天 Agent 后端平台 · vibe coding 参考
 >
 > 状态：骨架已成形（2 端口 + 2 抽象基类 + 2 具体实现 + 2 注册表工厂；登录/用户目录已建但为空），业务逻辑为零。
+> 进度：**M0 已完成**（Java 21 + 依赖补全 + 基础档与 dev/prod 配置档 + `LlmConfig`；`/health` 可通）。
 > 本文档只描述**做什么、放哪里、按什么规则写**。
 
 ---
@@ -83,13 +84,13 @@
 src/main/java/com/agent/agent/
 ├── AgentApplication.java                        ✓ 启动类
 │
-├── config/                                      ○
-│   ├── LlmConfig.java                           ✗ RestTemplate + JsonMapper + 超时
+├── config/                                      ✓（仅 LLM 部分）
+│   ├── LlmConfig.java                           ✓ llmRestTemplate / llmStreamRestTemplate（超时按非流式/流式分开；JsonMapper 用 Boot 自动装配，不自己 new）
 │   ├── RedisConfig.java                         ✗ 连接工厂 + 启动建向量索引
 │   ├── McpClientConfig.java                     ✗ 装配 MCP sync client
 │   ├── AuthConfig.java                          ✗ 拦截器注册 + 免鉴权路径白名单
 │   └── properties/
-│       ├── LlmProperties.java                   ✗ llm.*
+│       ├── LlmProperties.java                   ✓ llm.*
 │       ├── RagProperties.java                   ✗ rag.*
 │       ├── McpProperties.java                   ✗ mcp.*
 │       └── AuthProperties.java                  ✗ jwt.* / auth.*
@@ -172,12 +173,10 @@ src/main/java/com/agent/agent/
         └── PasswordHasher.java                  ✗ 封装 BCrypt
 
 src/main/resources/
-├── application.yml                              ✓ 仅 name，需补全（§9）
-├── application-dev.yml                          ✗ 开发档：预置账号、调试日志
-├── application-prod.yml                         ✗ 生产档：预置账号走环境变量
+├── application.yml                              ✓ 公共项已补全（§9）
+├── application-dev.yml                          ✓ 开发档：预置账号、调试日志（**被 .gitignore 忽略**，模板见 `application-dev.example.yml`）
+├── application-prod.yml                         ✓ 生产档：密码走环境变量 `${ALICE_PASSWORD}`（同上，仅留 example）
 ├── prompts/                                     ○ system.md / react.md 待建
-├── static/                                      ✓ Initializr 冗余 → 删
-└── templates/                                   ✓ Initializr 冗余 → 删
 
 根目录
 ├── AGENT.md                                     ✓ 本文
@@ -273,6 +272,8 @@ src/main/resources/
 | 7 | `application.yml` | 仍只有 `spring.application.name` | 按 §9 补全，并补 `-dev` / `-prod` 两个 profile |
 | 8 | `pom.xml` | 仍是 Java 17，无 Redis / MCP / JWT / BCrypt / validation / actuator 依赖 | 按 §9 补 |
 | 9 | 无 `config` | `RestTemplate`、`JsonMapper`、拦截器均未装配 | 先建 `LlmConfig`、`AuthConfig` |
+
+> 第 7、8、9 条已在 M0 修完（见 §10）；1–6 分属 M1–M7。
 
 ---
 
@@ -408,7 +409,7 @@ src/main/resources/
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| M0 | pom 改 Java 21 + 补依赖、基础档与 `-dev`/`-prod` profile、删 `static`/`templates`、`LlmConfig` 装配 RestTemplate、首次 commit | 能起，`/health` 通 |
+| M0 ✅ | pom 改 Java 21 + 补依赖、基础档与 `-dev`/`-prod` profile、删 `static`/`templates`、`LlmConfig` 装配 RestTemplate、首次 commit | 已验收：`./mvnw test` 通过，启动后 `GET /health` 返回 `{"status":"UP"}` |
 | M1 | `domain/model` + `domain/user` + `domain/tool` + `SessionRepository` + `ErrorCode`/`AgentException` | 编译通过，字段定稿 |
 | M2 | 认证：`RedisUserStore`（含 SETNX）+ `BootstrapUserSeeder` + `LoginService` + `TokenService` + `AuthController` + `AuthInterceptor` | 启动预置账号可登录拿 token，带 token 访问受保护接口通过、无 token 被拒 |
 | M3 | 定 `Api` 契约 → `AbstractApiImpl` 通用逻辑 → `DeepseekApiImpl` 非流式 → `ChatService` → `POST /chat` | 带 token 的 curl 能拿到回答 |

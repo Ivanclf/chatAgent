@@ -1,0 +1,15 @@
+# application-prod.yml 的模板：复制成 application-prod.yml 后按需改。
+# 真正的 application-prod.yml 被 .gitignore 忽略；密码只能来自环境变量，禁止明文。
+logging:
+  level:
+    com.agent.agent: INFO
+
+auth:
+  bootstrap-users:
+    # 以 SETNX 写入：已存在的用户名跳过；改密码请直接改 Redis，重启不会生效
+    - username: admin
+      password: ${ADMIN_PASSWORD}
+      role: ADMIN
+    - username: alice
+      password: ${ALICE_PASSWORD}
+      role: USER

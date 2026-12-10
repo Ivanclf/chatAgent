@@ -1,0 +1,16 @@
+# application-dev.yml 的模板：复制成 application-dev.yml 后按需改。
+# 真正的 application-dev.yml 被 .gitignore 忽略，不要提交（里面是明文开发密码）。
+logging:
+  level:
+    com.agent.agent: DEBUG
+    org.springframework.web: INFO
+
+auth:
+  bootstrap-users:
+    # 启动时以 SETNX 写入：已存在的用户名跳过，不会重置密码
+    - username: admin
+      password: change-me
+      role: ADMIN
+    - username: alice
+      password: change-me
+      role: USER

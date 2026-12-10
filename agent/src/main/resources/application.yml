@@ -1,5 +1,70 @@
+# 基础档：只放公共项。账号、密钥一律走 profile 或环境变量，本文件不出现明文。
+server:
+  port: 8080
+
 spring:
   application:
     name: agent
+  # 未显式指定 profile 时按 dev 跑；生产启动必须显式 -Dspring.profiles.active=prod
   profiles:
-    active: dev
+    default: dev
+  threads:
+    virtual:
+      enabled: true          # 必开：SSE 一条连接占一个虚拟线程
+  servlet:
+    multipart:
+      max-file-size: 20MB    # 单个文档上限
+      max-request-size: 25MB # 需略大于单文件上限，否则上传直接被容器拒绝
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 3s
+
+# /health 暴露在根路径（见 AGENT.md §8），健康检查不鉴权
+management:
+  endpoints:
+    web:
+      base-path: /
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+
+# JWT：secret 只走环境变量 JWT_SECRET（≥32 字节），不在文件里写明文
+jwt:
+  secret: ${JWT_SECRET:}
+  issuer: chatagent
+  access-ttl: 15m
+  refresh-ttl: 7d
+
+auth:
+  max-login-attempts: 5
+  lock-duration: 15m
+  bootstrap-users: []        # 只在 profile 里配置，见 application-*.example.yml
+
+llm:
+  provider: deepseek         # 对应 Api.provider()，工厂按业务名索引
+  base-url: ${LLM_BASE_URL:https://api.deepseek.com}
+  api-key: ${LLM_API_KEY:}
+  model: ${LLM_MODEL:deepseek-chat}
+  embedding-model: ${LLM_EMBEDDING_MODEL:}
+  embedding-dim: 1536        # 必须与 Redis 向量索引维度一致
+  timeout: 60s               # 非流式读超时
+  stream-read-timeout: 300s  # 流式读超时（按单次读取计时）
+  thinking:
+    enabled: true
+    reasoning-effort: medium # low / medium / high
+
+rag:
+  top-k: 5
+  chunk-size: 500
+  chunk-overlap: 80
+  index-name: idx:chunk
+
+mcp:
+  enabled: true
+  tool-timeout: 30s
+  allowed-tools: []          # 空 = 全部允许；生产建议显式白名单
+  servers: []                # {name, transport(stdio|http), command, args, url}
