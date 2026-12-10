@@ -4,10 +4,12 @@ import com.agent.agent.application.chat.ChatCommand;
 import com.agent.agent.application.chat.ChatResult;
 import com.agent.agent.application.chat.LlmClient;
 import com.agent.agent.application.login.TokenService;
+import com.agent.agent.domain.model.AgentEvent;
 import com.agent.agent.domain.model.Message;
 import com.agent.agent.domain.user.RefreshTokenStore;
 import com.agent.agent.domain.user.UserRepository;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -15,14 +17,23 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 
+import java.util.function.Consumer;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -110,6 +121,55 @@ class ChatFlowIntegrationTest {
                         .content("{\"messages\":" + messages + "}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("CHAT_CONTEXT_TOO_LARGE"));
+
+        verifyNoInteractions(llmClient);
+    }
+
+    @Test
+    void streamWithTokenEmitsSseFrames() throws Exception {
+        doAnswer(invocation -> {
+            Consumer<AgentEvent> sink = invocation.getArgument(1);
+            sink.accept(new AgentEvent.Reasoning("think"));
+            sink.accept(new AgentEvent.Content("answer"));
+            sink.accept(new AgentEvent.Done("stop"));
+            return null;
+        }).when(llmClient).chatStream(any(ChatCommand.class), any());
+
+        MvcResult result = mockMvc.perform(post("/api/v1/chat/stream")
+                        .header(HttpHeaders.AUTHORIZATION, bearerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"messages":[{"role":"user","content":"hi"}]}
+                                """))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        mockMvc.perform(asyncDispatch(result))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(content().string(containsString("event:reasoning")))
+                .andExpect(content().string(containsString("event:content")))
+                .andExpect(content().string(containsString("event:done")))
+                .andExpect(content().string(containsString("\"finishReason\":\"stop\"")));
+
+        ArgumentCaptor<ChatCommand> captor = ArgumentCaptor.forClass(ChatCommand.class);
+        verify(llmClient).chatStream(captor.capture(), any());
+        assertThat(captor.getValue().messages())
+                .first()
+                .extracting(Message::role)
+                .isEqualTo(Message.Role.SYSTEM);
+    }
+
+    @Test
+    void streamWithoutTokenNeverStartsAsync() throws Exception {
+        mockMvc.perform(post("/api/v1/chat/stream")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"messages":[{"role":"user","content":"hi"}]}
+                                """))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTH_TOKEN_MISSING"))
+                .andExpect(request().asyncNotStarted());
 
         verifyNoInteractions(llmClient);
     }

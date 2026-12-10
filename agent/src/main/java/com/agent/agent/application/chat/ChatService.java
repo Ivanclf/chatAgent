@@ -3,11 +3,14 @@ package com.agent.agent.application.chat;
 import com.agent.agent.common.exception.AgentException;
 import com.agent.agent.common.exception.ErrorCode;
 import com.agent.agent.config.properties.ChatProperties;
+import com.agent.agent.domain.model.AgentEvent;
 import com.agent.agent.domain.model.Message;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * 对话用例：校验 {@code messages[]} 的形状与长度，再交给 {@link LlmClient}。
@@ -20,10 +23,12 @@ public class ChatService {
 
     private final LlmClient llmClient;
     private final ChatProperties properties;
+    private final SystemPromptProvider systemPrompt;
 
-    public ChatService(LlmClient llmClient, ChatProperties properties) {
+    public ChatService(LlmClient llmClient, ChatProperties properties, SystemPromptProvider systemPrompt) {
         this.llmClient = Objects.requireNonNull(llmClient, "LlmClient 不能为空");
         this.properties = Objects.requireNonNull(properties, "ChatProperties 不能为空");
+        this.systemPrompt = Objects.requireNonNull(systemPrompt, "SystemPromptProvider 不能为空");
     }
 
     /**
@@ -35,8 +40,55 @@ public class ChatService {
      *                        {@link ErrorCode#CHAT_CONTEXT_TOO_LARGE} 超过条数或字符上限
      */
     public ChatResult chat(List<Message> messages) {
+        return llmClient.chat(prepare(messages));
+    }
+
+    /**
+     * 校验请求并转成命令，**不触发模型调用**。
+     *
+     * <p>流式接口需要它：SSE 一旦建连，响应头就发出去了，400 再也塞不回去。
+     * 所以控制器先调 {@code prepare}，让校验失败仍然是普通的 400 ProblemDetail，
+     * 而不是「200 + 一条 error 事件」。
+     *
+     * <p>校验只针对<b>客户端带来的</b> {@code messages[]}；服务端 system prompt 在校验之后
+     * 插到最前面，因此不占 {@code chat.max-messages} / {@code chat.max-context-chars} 的额度。
+     *
+     * @param messages 客户端带来的完整历史
+     * @return 校验通过的命令（可能已插入 system 消息）
+     * @throws AgentException 校验失败，码同 {@link #chat(List)}
+     */
+    public ChatCommand prepare(List<Message> messages) {
         validate(messages);
-        return llmClient.chat(new ChatCommand(messages));
+        return new ChatCommand(withSystemPrompt(messages));
+    }
+
+    /**
+     * 执行一次流式对话：阻塞到整条流结束，增量经 {@code sink} 交出。
+     *
+     * <p>不重复校验——调用方应先用 {@link #prepare(List)} 拿到命令。
+     *
+     * @param command 已校验的消息列表
+     * @param sink    事件消费者；{@code sink} 抛异常表示客户端断开，异常会原样上抛
+     */
+    public void stream(ChatCommand command, Consumer<AgentEvent> sink) {
+        llmClient.chatStream(command, sink);
+    }
+
+    /**
+     * 把服务端 system prompt 插到最前面。
+     *
+     * <p>客户端传来的 system 消息在 {@code ChatRequest} 就被拒了，这里是提示词的唯一来源
+     * （§7.5：客户端不允许覆盖服务端提示词）。
+     */
+    private List<Message> withSystemPrompt(List<Message> messages) {
+        return systemPrompt.systemPrompt()
+                .map(prompt -> {
+                    List<Message> withSystem = new ArrayList<>(messages.size() + 1);
+                    withSystem.add(Message.system(prompt));
+                    withSystem.addAll(messages);
+                    return withSystem;
+                })
+                .orElseGet(() -> List.copyOf(messages));
     }
 
     private void validate(List<Message> messages) {

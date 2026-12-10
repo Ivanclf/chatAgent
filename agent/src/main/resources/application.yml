@@ -54,8 +54,16 @@ cors:
 # 会话历史由客户端（网页 localStorage / App 本地文档）保存，后端无状态；
 # 这两个上限是服务端唯一的护栏：客户端传多少历史都由它兜住，超限直接拒绝。
 chat:
-  max-messages: 40           # messages[] 条数上限
+  max-messages: 40           # messages[] 条数上限（只算客户端带来的；system 由服务端加，不占额度）
   max-context-chars: 100000  # 所有 content 合计字符上限
+  stream:
+    heartbeat: 15s           # SSE 注释帧间隔，防代理掐空闲连接；0 = 关闭
+
+# 服务端 system prompt：system 非空则用它，否则读 file；两者都空则不发 system 消息。
+# 客户端传 system 会被拒（ChatRequest 只收 user / assistant），提示词只能由服务端提供。
+prompt:
+  system: ""
+  file: classpath:prompts/system.md
 
 llm:
   provider: deepseek         # 实际调用的厂商，必须是 providers 里 enabled=true 的键
@@ -71,7 +79,7 @@ llm:
   stream-read-timeout: 300s  # 流式读超时（按单次读取计时）
   thinking:
     enabled: true
-    reasoning-effort: medium # low / medium / high
+    reasoning-effort: medium # low / medium / high / max；enabled=false 时请求发 none 关闭
 
 rag:
   top-k: 5

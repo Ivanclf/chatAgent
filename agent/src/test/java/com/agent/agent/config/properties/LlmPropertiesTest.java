@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 守卫 {@link LlmProperties} 的「不泄漏」与缺省值：{@code apiKey} 不能经 {@code toString()}
@@ -56,5 +57,36 @@ class LlmPropertiesTest {
         assertThat(withProvider(API_KEY).activeProvider())
                 .extracting(LlmProperties.Provider::apiKey)
                 .isEqualTo(API_KEY);
+    }
+
+    @Test
+    void thinkingDefaultsToEnabledMedium() {
+        LlmProperties properties = new LlmProperties(
+                "deepseek",
+                Map.of("deepseek", new LlmProperties.Provider(
+                        true, "https://api.deepseek.com", API_KEY, "deepseek-chat")),
+                null, null, null, null, null);
+
+        assertThat(properties.thinking().enabled()).isTrue();
+        assertThat(properties.thinking().reasoningEffort()).isEqualTo("medium");
+    }
+
+    @Test
+    void thinkingNormalizesEffort() {
+        LlmProperties.Thinking thinking = new LlmProperties.Thinking(true, " HIGH ");
+
+        assertThat(thinking.reasoningEffort()).isEqualTo("high");
+    }
+
+    @Test
+    void thinkingKeepsDisabledFlag() {
+        assertThat(new LlmProperties.Thinking(false, "low").enabled()).isFalse();
+    }
+
+    @Test
+    void invalidReasoningEffortFailsFast() {
+        assertThatThrownBy(() -> new LlmProperties.Thinking(true, "ultra"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("reasoning-effort");
     }
 }

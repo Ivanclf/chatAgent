@@ -14,6 +14,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
@@ -117,6 +118,19 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ProblemDetail> handleNotAcceptable(HttpMediaTypeNotAcceptableException ex) {
         log.warn("无法以客户端接受的格式返回：{}", ex.getSupportedMediaTypes());
         return ErrorResponses.of(ErrorCode.NOT_ACCEPTABLE);
+    }
+
+    /**
+     * 客户端在流式推流中途断开：容器通知「异步响应已不可用」（Tomcat 表现为 broken pipe）。
+     *
+     * <p>此时响应已提交，Content-Type 还是 {@code text/event-stream}，再走兜底去写
+     * ProblemDetail 只会抛二次异常（{@code No converter for ProblemDetail with preset
+     * Content-Type 'text/event-stream'}），把日志刷满堆栈。业务侧（{@code SseStreamBridge}）
+     * 已经按「客户端断开」停止读上游了，这里记一条 debug 收尾即可。
+     */
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleAsyncRequestNotUsable(AsyncRequestNotUsableException ex) {
+        log.debug("客户端已断开，异步响应不可用：{}", ex.getMessage());
     }
 
     /**

@@ -9,11 +9,13 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 
 import java.time.Duration;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 /** 守卫 {@link GlobalExceptionHandler} 的映射：状态码、{@code code} 属性、以及「不泄漏」这条线。 */
 class GlobalExceptionHandlerTest {
@@ -118,5 +120,13 @@ class GlobalExceptionHandlerTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.getBody().getProperties()).containsEntry("code", "INVALID_REQUEST");
+    }
+
+    @Test
+    void clientDisconnectDuringStreamingIsHandledSilently() {
+        // 响应已提交且 Content-Type 是 text/event-stream，这里不能再写 ProblemDetail
+        assertThatCode(() -> handler.handleAsyncRequestNotUsable(
+                new AsyncRequestNotUsableException("Servlet container error notification for disconnected client")))
+                .doesNotThrowAnyException();
     }
 }

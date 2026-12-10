@@ -5,6 +5,7 @@ import com.agent.agent.application.chat.ChatService;
 import com.agent.agent.common.exception.AgentException;
 import com.agent.agent.common.exception.ErrorCode;
 import com.agent.agent.common.exception.GlobalExceptionHandler;
+import com.agent.agent.config.properties.SseProperties;
 import com.agent.agent.domain.model.Message;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.validation.beanvalidation.LocalValidatorFactoryBean;
 
+import java.time.Duration;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,7 +47,8 @@ class ChatControllerMvcTest {
         chatService = mock(ChatService.class);
         LocalValidatorFactoryBean validator = new LocalValidatorFactoryBean();
         validator.afterPropertiesSet();
-        mockMvc = MockMvcBuilders.standaloneSetup(new ChatController(chatService))
+        mockMvc = MockMvcBuilders.standaloneSetup(
+                        new ChatController(chatService, Runnable::run, new SseProperties(Duration.ZERO)))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setValidator(validator)
                 .build();

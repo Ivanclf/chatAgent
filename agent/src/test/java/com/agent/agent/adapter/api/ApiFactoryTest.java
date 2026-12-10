@@ -5,15 +5,19 @@ import com.agent.agent.application.chat.ChatResult;
 import com.agent.agent.common.exception.AgentException;
 import com.agent.agent.common.exception.ErrorCode;
 import com.agent.agent.config.properties.LlmProperties;
+import com.agent.agent.domain.model.AgentEvent;
 import com.agent.agent.domain.model.Message;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -47,6 +51,19 @@ class ApiFactoryTest {
         assertThat(factory.activeProvider()).isEqualTo("deepseek");
         assertThat(factory.chat(command)).isSameAs(expected);
         assertThat(factory.get("deepseek")).isSameAs(deepseek);
+    }
+
+    @Test
+    void routesStreamToConfiguredProvider() {
+        Api deepseek = api("deepseek");
+        ChatCommand command = new ChatCommand(List.of(Message.user("hi")));
+        List<AgentEvent> events = new ArrayList<>();
+        Consumer<AgentEvent> sink = events::add;
+
+        new ApiFactory(List.of(deepseek), properties("deepseek")).chatStream(command, sink);
+
+        verify(deepseek).chatStream(command, sink);
+        assertThat(events).isEmpty();
     }
 
     @Test

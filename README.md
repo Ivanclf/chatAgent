@@ -2,7 +2,7 @@
 
 > 自建的聊天 Agent 后端：把订阅的 API Key 变成你自己的 AI 服务，本地网页和手机 App 直接调用。
 
-**状态：M3 已完成** —— 依赖与配置、dev/prod profile、LLM 出站客户端（`RestClient`）、领域模型与错误码体系均已就绪；**登录 / 刷新 / 登出 / 当前用户**与**同步对话 `POST /api/v1/chat`**（含思维链）已可用，除白名单接口外都要求 Bearer 令牌，浏览器跨域预检也已放行。SSE 流式（M4）尚未实现。进度见[路线图](#路线图)。
+**状态：M4 已完成** —— 依赖与配置、dev/prod profile、LLM 出站客户端（`RestClient`）、领域模型与错误码体系均已就绪；**登录 / 刷新 / 登出 / 当前用户**、**同步对话 `POST /api/v1/chat`** 与**流式对话 `POST /api/v1/chat/stream`**（SSE，思考链与答案分流）均已可用，服务端 system prompt 与 SSE 心跳也已落地，除白名单接口外都要求 Bearer 令牌，浏览器跨域预检也已放行。进度见[路线图](#路线图)。
 
 ---
 
@@ -23,7 +23,7 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 
 ## 它是什么
 
-一个 Spring Boot 后端服务，对外提供 RESTful API，带 JWT 登录鉴权。
+一个 Spring Boot 后端服务，对外提供 RESTful API + SSE 流式接口，带 JWT 登录鉴权。
 
 **后端不保存对话内容**：会话与历史消息由前端自己存（网页 `localStorage`、App 本地文档），每轮请求把 `messages[]` 带上来，服务端算完即忘。因此服务是无状态的、没有 `/sessions` 接口，也没有会话表。
 
@@ -33,12 +33,12 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 | 数据隔离 | 对话内容不落后端；密码只存哈希。知识库文档与检索结果的隔离属 M7，尚未实现 |
 | 同步对话 | `POST /api/v1/chat`，一次返回完整答案（已可用） |
 | 深度思考 | 模型支持时透出思维链（reasoning content），前端可折叠展示（已可用） |
-| 流式对话 | SSE 逐字返回，思考过程与最终答案分开推送（**M4，未实现**） |
+| 流式对话 | `POST /api/v1/chat/stream`，SSE 逐片返回，思考过程与最终答案分开推送（已可用） |
 | MCP 工具 | 接入 MCP 协议的外部工具/资源，让模型能查文件、访问接口（**M6，未实现**） |
 | 知识库 RAG | 上传文档，向量存 Redis，回答时自动引用原文（**M7，未实现**） |
 | 多轮对话 | 上下文由客户端随请求上传，服务端按 `chat.max-messages` / `chat.max-context-chars` 兜底 |
 
-> 带「未实现」标注的三项属后续里程碑（M4 / M6 / M7），其余能力在 M3 已可用；详见[路线图](#路线图)。
+> 带「未实现」标注的两项属后续里程碑（M6 / M7），其余能力在 M4 已可用；详见[路线图](#路线图)。
 
 ## 它不是什么
 
@@ -85,13 +85,13 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 | M1 | 领域模型（用户、消息、工具）、错误码体系 | ✅ 已完成 |
 | M2 | 登录鉴权：预置账号、登录、JWT | ✅ 已完成 |
 | M3 | 同步对话 `POST /chat`（请求带 `messages[]` 历史） | ✅ 已完成 |
-| M4 | SSE 流式 + 思维链分流 | ⬜ 未开始 |
+| M4 | SSE 流式 + 思维链分流 | ✅ 已完成 |
 | M5 | ReAct 循环 + 本地工具 | ⬜ 未开始 |
 | M6 | MCP 外部工具接入 | ⬜ 未开始 |
 | M7 | 文档解析 + RAG（Redis 向量） | ⬜ 未开始 |
 | M8 | 限流 + 上下文限额调优（不做服务端会话存储） | ⬜ 未开始 |
 
-**M3 完成即可登录后日常聊天**，后面几个阶段是能力增强。
+**M3 完成即可登录后日常聊天；M4 起支持流式输出（边想边出）**，后面几个阶段是能力增强。
 
 > **M0 验收（已通过）**：`./mvnw clean package` 与 `./mvnw test` 全绿；`java -jar target/agent-0.0.1-SNAPSHOT.jar` 启动后 `curl localhost:8080/health` 返回 `{"status":"UP"}`。
 
@@ -99,16 +99,18 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 
 > **M3 验收（已通过）**：登录拿 token 后 `POST /api/v1/chat` 带历史消息返回答案与思维链；无 token 401；空 messages / 最后一条非 user / 超条数 / 超字符数 400；上游 5xx → 502。已用真实 DeepSeek key 冒烟通过（`deepseek-chat` 与 `deepseek-reasoner`，reasoning 正常返回）；边界错误另用 OpenAI 兼容假上游覆盖。2026-12-10 复核：`./mvnw test` 229 项全绿（10 项 Redis 集成测试因未开 `-Dredis.it=true` 跳过），并用本地假上游把所有验收项端到端复现了一遍。
 
+> **M4 验收（已通过）**：`curl -N` 调 `POST /api/v1/chat/stream` 能按序收到 `reasoning` → `content` → `done`，中文不乱码；无 token 401、空 messages 400（都发生在建连前）；上游 5xx → HTTP 200 + `error` 事件（`LLM_UPSTREAM_ERROR`）；上游静默超过 `llm.stream-read-timeout` → `error` 事件（`LLM_TIMEOUT`）；持续 15s 的慢流不会被 5s 的空闲超时提前掐断；客户端中途断开后服务端立刻停止读上游，且日志只有一条 debug。补充验收：心跳 2s 时 15s 慢流收到 7 条 `:ping` 且 `done` 后不再发；system prompt 生效后上游收到的角色序列为 `["system","user"]`（同步与流式一致）。2026-12-10 复核：`./mvnw test` 273 项全绿（10 项 Redis 集成测试跳过），并用本地假 SSE 上游把上述场景端到端跑通。补充：`llm.thinking.*` 已接入请求体（`reasoning_effort` 随同步/流式发送，关闭时发 `none`），单测覆盖。
+
 ---
 
 ## 快速开始
 
-> ⚠️ 目前 M3 已完成：登录、刷新、登出、`/auth/me` 与**同步对话 `POST /chat`** 已可用。其余接口尚未实现，现在调用一律 404：`/chat/stream`（M4）、`/tools`（M5/M6）、`/knowledge/**`（M7）。
+> ⚠️ 目前 M4 已完成：登录、刷新、登出、`/auth/me`、**同步对话 `POST /chat`** 与**流式对话 `POST /chat/stream`** 都已可用。其余接口尚未实现，现在调用一律 404：`/tools`（M5/M6）、`/knowledge/**`（M7）。
 
 ### 前置
 
 - JDK 21
-- Redis：M2 / M3 用普通 Redis 即可；M7 的 RAG 需要 Redis Stack 或 Redis ≥ 8 的内置向量检索
+- Redis：M2–M4 用普通 Redis 即可；M7 的 RAG 需要 Redis Stack 或 Redis ≥ 8 的内置向量检索
 - 一个兼容 OpenAI 协议的 API Key（DeepSeek、通义、vLLM、Ollama 均可）
 
 ### 配置账号
@@ -177,7 +179,7 @@ curl -X POST http://localhost:8080/api/v1/chat \
       ]}'
 ```
 
-流式对话（可看到思考过程；**M4 才实现，当前 404**）：
+流式对话（可看到思考过程；需用 `-N` 关闭 curl 缓冲）：
 
 ```bash
 curl -N -X POST http://localhost:8080/api/v1/chat/stream \
@@ -203,20 +205,20 @@ curl -N -X POST http://localhost:8080/api/v1/chat/stream \
 | POST | `/auth/logout` | 否 | 登出，吊销 refresh token（access 过期后也能登出） |
 | GET | `/auth/me` | 是 | 当前用户 |
 | POST | `/chat` | 是 | 同步对话（请求体带完整 `messages[]`）。**已实现** |
-| POST | `/chat/stream` | 是 | SSE 流式对话（同上）。**M4，未实现** |
+| POST | `/chat/stream` | 是 | SSE 流式对话（同上）。**已实现** |
 | GET | `/tools` | 是 | 可用工具清单。**M5 / M6，未实现** |
 | POST | `/knowledge/documents` | 是 | 上传文档入库。**M7，未实现** |
 | GET | `/knowledge/documents` | 是 | 文档列表。**M7，未实现** |
 | DELETE | `/knowledge/documents/{id}` | 是 | 删除文档。**M7，未实现** |
 | GET | `/health` | 否 | 健康检查 |
 
-> 标了「未实现」的 5 条路径当前调用返回 404 `RESOURCE_NOT_FOUND`。
+> 标了「未实现」的 4 条路径当前调用返回 404 `RESOURCE_NOT_FOUND`。
 
-SSE 事件类型（**M4 起才有**）：`reasoning`（思考增量）、`content`（答案增量）、`tool_call`、`tool_result`、`citation`、`done`、`error`。
+SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）、`done`（正常结束）、`error`（出错结束，与 `done` 互斥）。另外会定时收到 `:ping` 注释帧（心跳，防代理掐空闲连接），按 SSE 规范客户端应忽略。`tool_call` / `tool_result` / `citation` 属 M5 / M6 / M7，尚未发出。
 
 > **没有 `/sessions` 接口**：会话与历史归客户端所有（网页 `localStorage` / App 本地文档），后端不留副本。请求侧长度由 `chat.max-messages`（默认 40）与 `chat.max-context-chars`（默认 100000）兜底，超限直接拒绝，不静默截断。
 >
-> `/chat/stream`（M4 落地后）和其他接口一样用 Bearer 头鉴权——token 在建连时校验一次，流本身不再带凭证，所以不需要 `?token=` 之类的兜底。前端用 `fetch` 读响应流即可；浏览器原生 `EventSource` 只支持 GET 且不能加请求头，不适用。
+> `/chat/stream` 和其他接口一样用 Bearer 头鉴权——token 在建连时校验一次，流本身不再带凭证，所以不需要 `?token=` 之类的兜底。前端用 `fetch` 读响应流即可；浏览器原生 `EventSource` 只支持 GET 且不能加请求头，不适用。
 
 ---
 
@@ -232,7 +234,12 @@ SSE 事件类型（**M4 起才有**）：`reasoning`（思考增量）、`conten
 | `CORS_ALLOWED_ORIGINS` | 浏览器跨域来源白名单（逗号分隔）；默认只放行本机端口 |
 | `REDIS_HOST` / `REDIS_PORT` | Redis 地址 |
 
-另有 `chat.max-messages` / `chat.max-context-chars` 两个上限，写在 `application.yml` 里，不通过环境变量注入。
+另有几个只写在 `application.yml`、不通过环境变量注入的项：
+
+- `chat.max-messages` / `chat.max-context-chars`：请求侧条数与字符上限；
+- `chat.stream.heartbeat`：SSE 心跳注释帧间隔（默认 15s，`0` 关闭）；
+- `llm.thinking.enabled` / `llm.thinking.reasoning-effort`：是否让模型思考、思考强度（`low` / `medium` / `high` / `max`，默认 `medium`）。关闭时请求带 `reasoning_effort=none` 显式关闭思考；
+- `prompt.system` / `prompt.file`：服务端 system prompt 的来源。`prompt.system` 非空时优先，否则读 `prompt.file`（默认 `classpath:prompts/system.md`）；两者都留空就不发 `system` 消息。客户端自己传 `system` 会被拒，无法覆盖。
 
 profile 相关：
 
@@ -281,7 +288,7 @@ agent/
 │   ├── domain/         # 领域：user、model、tool（无会话：历史由客户端持有）
 │   ├── config/         # 装配与配置绑定
 │   └── common/         # 错误码、全局异常、鉴权拦截器
-├── src/main/resources/ # application.yml / -dev / -prod、redis 脚本、prompts/（空目录，待 M4 补模板）
+├── src/main/resources/ # application.yml / -dev / -prod、redis 脚本、prompts/system.md（服务端提示词模板）
 ├── AGENT.md            # 架构与开发规范（给 AI 编码用）
 └── README.md           # 本文
 ```
@@ -290,7 +297,7 @@ agent/
 
 ## 技术栈
 
-Java 21 · Spring Boot 4.2.0 · Spring MVC · 手写 RestClient · JWT（java-jwt）· BCrypt · Redis · MCP Java SDK（Redis 向量检索与 MCP 依赖已引入，分别由 M7 / M6 使用）
+Java 21 · Spring Boot 4.2.0 · Spring MVC · 手写 RestClient · SSE（`SseEmitter` + 虚拟线程）· JWT（java-jwt）· BCrypt · Redis · MCP Java SDK（Redis 向量检索与 MCP 依赖已引入，分别由 M7 / M6 使用）
 
 ---
 

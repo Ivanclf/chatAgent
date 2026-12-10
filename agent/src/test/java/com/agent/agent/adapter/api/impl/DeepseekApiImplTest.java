@@ -40,19 +40,26 @@ class DeepseekApiImplTest {
     private static final String ENDPOINT = BASE_URL + "/chat/completions";
 
     private MockRestServiceServer server;
+    private RestClient client;
     private DeepseekApiImpl api;
 
     @BeforeEach
     void setUp() {
         RestClient.Builder builder = RestClient.builder();
         server = MockRestServiceServer.bindTo(builder).build();
-        api = new DeepseekApiImpl(properties("sk-test"), builder.build(), JsonMapper.builder().build());
+        client = builder.build();
+        // 非流式与流式在本测试里指向同一个 mock server：这里只验证协议，不区分两个超时档
+        api = new DeepseekApiImpl(properties("sk-test"), client, client, JsonMapper.builder().build());
     }
 
     private static LlmProperties properties(String apiKey) {
+        return properties(apiKey, null);
+    }
+
+    private static LlmProperties properties(String apiKey, LlmProperties.Thinking thinking) {
         return new LlmProperties("deepseek",
                 Map.of("deepseek", new LlmProperties.Provider(true, BASE_URL, apiKey, "deepseek-reasoner")),
-                null, null, null, null, null);
+                null, null, null, null, thinking);
     }
 
     private static ChatCommand oneUserMessage() {
@@ -67,7 +74,8 @@ class DeepseekApiImplTest {
                 .andExpect(content().json("""
                         {"model":"deepseek-reasoner",
                          "messages":[{"role":"user","content":"hi"}],
-                         "stream":false}
+                         "stream":false,
+                         "reasoning_effort":"medium"}
                         """))
                 .andRespond(withSuccess("""
                         {"choices":[{"message":{"content":"hello","reasoning_content":"think"},
@@ -96,6 +104,40 @@ class DeepseekApiImplTest {
         assertThat(result.message().content()).isEqualTo("hello");
         assertThat(result.message().reasoning()).isNull();
         assertThat(result.usage().totalTokens()).isZero();
+    }
+
+    @Test
+    void sendsConfiguredReasoningEffort() {
+        api = new DeepseekApiImpl(properties("sk-test", new LlmProperties.Thinking(true, "high")),
+                client, client, JsonMapper.builder().build());
+        server.expect(requestTo(ENDPOINT))
+                .andExpect(content().json("""
+                        {"reasoning_effort":"high"}
+                        """))
+                .andRespond(withSuccess("""
+                        {"choices":[{"message":{"content":"hello"},"finish_reason":"stop"}]}
+                        """, MediaType.APPLICATION_JSON));
+
+        api.chat(oneUserMessage());
+
+        server.verify();
+    }
+
+    @Test
+    void disabledThinkingSendsNone() {
+        api = new DeepseekApiImpl(properties("sk-test", new LlmProperties.Thinking(false, "high")),
+                client, client, JsonMapper.builder().build());
+        server.expect(requestTo(ENDPOINT))
+                .andExpect(content().json("""
+                        {"reasoning_effort":"none"}
+                        """))
+                .andRespond(withSuccess("""
+                        {"choices":[{"message":{"content":"hello"},"finish_reason":"stop"}]}
+                        """, MediaType.APPLICATION_JSON));
+
+        api.chat(oneUserMessage());
+
+        server.verify();
     }
 
     @Test
@@ -135,7 +177,10 @@ class DeepseekApiImplTest {
     @Test
     void missingApiKeyFailsAtStartup() {
         assertThatThrownBy(() -> new DeepseekApiImpl(
-                properties("  "), RestClient.builder().build(), JsonMapper.builder().build()))
+                properties("  "),
+                RestClient.builder().build(),
+                RestClient.builder().build(),
+                JsonMapper.builder().build()))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("llm.providers.deepseek.api-key");
     }

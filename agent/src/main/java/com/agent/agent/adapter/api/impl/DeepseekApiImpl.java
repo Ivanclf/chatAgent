@@ -6,6 +6,7 @@ import com.agent.agent.common.exception.AgentException;
 import com.agent.agent.common.exception.ErrorCode;
 import com.agent.agent.config.LlmConfig;
 import com.agent.agent.config.properties.LlmProperties;
+import com.agent.agent.domain.model.AgentEvent;
 import com.agent.agent.domain.model.Message;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,6 +23,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * DeepSeek（OpenAI 兼容协议）的非流式实现。
@@ -42,11 +46,21 @@ public class DeepseekApiImpl extends AbstractApiImpl {
     private static final String DEFAULT_BASE_URL = "https://api.deepseek.com";
     private static final String DEFAULT_MODEL = "deepseek-chat";
 
+    /** OpenAI 兼容的思考强度参数；DeepSeek 接受 none / low / medium / high / max。 */
+    private static final String PARAM_REASONING_EFFORT = "reasoning_effort";
+
+    /** 关闭思考时发的值：DeepSeek 用它显式切到非思考模式。 */
+    private static final String EFFORT_NONE = "none";
+
+    private final LlmProperties.Thinking thinking;
+
     public DeepseekApiImpl(LlmProperties properties,
                            @Qualifier(LlmConfig.REST_CLIENT) RestClient restClient,
+                           @Qualifier(LlmConfig.STREAM_REST_CLIENT) RestClient streamRestClient,
                            JsonMapper jsonMapper) {
         super("deepseek", properties.providers().get("deepseek"),
-                restClient, jsonMapper, DEFAULT_BASE_URL, DEFAULT_MODEL);
+                restClient, streamRestClient, jsonMapper, DEFAULT_BASE_URL, DEFAULT_MODEL);
+        this.thinking = properties.thinking();
     }
 
     @Override
@@ -57,6 +71,7 @@ public class DeepseekApiImpl extends AbstractApiImpl {
         payload.put("model", model());
         payload.put("messages", toWireMessages(command.messages()));
         payload.put("stream", false);
+        applyThinking(payload);
 
         JsonNode root = postJson("/chat/completions", payload);
         JsonNode choice = root.path("choices").path(0);
@@ -72,6 +87,85 @@ public class DeepseekApiImpl extends AbstractApiImpl {
         }
 
         return new ChatResult(Message.assistant(content, reasoning), parseUsage(root.path("usage")), finishReason);
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>OpenAI 兼容的流式分片长这样：
+     * {@code {"choices":[{"delta":{"content":"…"},"finish_reason":null}]}}。
+     * 思考链走 {@code delta.reasoning_content}，与正文分开发（§7.2）；{@code finish_reason}
+     * 只在最后一片出现，所以先缓存，等 {@code [DONE]} 到了再发 {@link AgentEvent.Done}。
+     */
+    @Override
+    public void chatStream(ChatCommand command, Consumer<AgentEvent> sink) {
+        Objects.requireNonNull(command, "command 不能为空");
+        Objects.requireNonNull(sink, "sink 不能为空");
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("model", model());
+        payload.put("messages", toWireMessages(command.messages()));
+        payload.put("stream", true);
+        applyThinking(payload);
+
+        AtomicReference<String> finishReason = new AtomicReference<>();
+        AtomicBoolean sawContent = new AtomicBoolean(false);
+
+        boolean completed = streamJson("/chat/completions", payload, chunk -> {
+            if (hasError(chunk)) {
+                throw new AgentException(ErrorCode.LLM_UPSTREAM_ERROR, "模型流返回错误");
+            }
+            JsonNode choice = chunk.path("choices").path(0);
+            if (choice.isMissingNode() || choice.isNull()) {
+                // usage-only 之类的空 choices 分片，忽略
+                return;
+            }
+            JsonNode delta = choice.path("delta");
+            String reasoning = textOrNull(delta.path("reasoning_content"));
+            String content = textOrNull(delta.path("content"));
+            String finish = textOrNull(choice.path("finish_reason"));
+
+            if (reasoning != null) {
+                sink.accept(new AgentEvent.Reasoning(reasoning));
+            }
+            if (content != null) {
+                sawContent.set(true);
+                sink.accept(new AgentEvent.Content(content));
+            }
+            if (finish != null) {
+                finishReason.set(finish);
+            }
+        });
+
+        if (!completed) {
+            throw new AgentException(ErrorCode.LLM_UPSTREAM_ERROR, "上游流未正常结束");
+        }
+        if (!sawContent.get()) {
+            // 与同步路径同一口径：整条流一个字都没吐，算上游异常而不是正常空回答
+            throw new AgentException(ErrorCode.LLM_UPSTREAM_ERROR, "模型返回空内容");
+        }
+        String finish = finishReason.get();
+        sink.accept(new AgentEvent.Done(finish == null ? "stop" : finish));
+    }
+
+    /**
+     * 把 {@code llm.thinking.*} 落成请求体的 {@code reasoning_effort}。
+     *
+     * <p>DeepSeek 的约定：{@code none} 关闭思考，{@code low/medium/high/max} 开启并指定强度
+     * （{@code medium} 由上游映射为 high）。关闭时也显式发 {@code none}，而不是省略参数——
+     * 省略会回到上游默认值（当前默认开启思考），「关了却还在想」比多发一个字段更难排查。
+     *
+     * <p>思考强度只影响「想多久」，不保证一定有 {@code reasoning_content}：模型不支持时
+     * 响应侧留空，不在响应里伪造。
+     */
+    private void applyThinking(Map<String, Object> payload) {
+        payload.put(PARAM_REASONING_EFFORT,
+                thinking.enabled() ? thinking.reasoningEffort() : EFFORT_NONE);
+    }
+
+    private static boolean hasError(JsonNode chunk) {
+        JsonNode error = chunk.path("error");
+        return !error.isMissingNode() && !error.isNull();
     }
 
     /** 只发 role + content：reasoning 不回灌，toolCalls 在 M3 不发送。 */

@@ -3,7 +3,9 @@ package com.agent.agent.config.properties;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * {@code llm.*} 配置载体。
@@ -82,15 +84,31 @@ public record LlmProperties(
     }
 
     /**
-     * @param enabled         请求侧是否带思维链开关
-     * @param reasoningEffort low / medium / high
+     * 请求侧的思考开关与强度。
+     *
+     * <p>会直接落到 OpenAI 兼容请求体的 {@code reasoning_effort}：
+     * {@code enabled=true} 时发配置的强度，{@code false} 时发 {@code none} 显式关闭。
+     * 强度在启动期校验，写错不会拖到第一次对话才由上游报 400。
+     *
+     * @param enabled         请求侧是否让模型思考
+     * @param reasoningEffort low / medium / high / max；{@code medium} 由 DeepSeek 映射为 high
      */
     public record Thinking(boolean enabled, String reasoningEffort) {
 
         private static final String DEFAULT_EFFORT = "medium";
 
+        /** 允许的强度；{@code none} 不作为配置值，关闭思考请用 {@code enabled=false}。 */
+        private static final Set<String> ALLOWED_EFFORTS = Set.of("low", "medium", "high", "max");
+
         public Thinking {
-            reasoningEffort = isBlank(reasoningEffort) ? DEFAULT_EFFORT : reasoningEffort;
+            String normalized = isBlank(reasoningEffort)
+                    ? DEFAULT_EFFORT
+                    : reasoningEffort.trim().toLowerCase(Locale.ROOT);
+            if (!ALLOWED_EFFORTS.contains(normalized)) {
+                throw new IllegalArgumentException(
+                        "llm.thinking.reasoning-effort 只支持 " + ALLOWED_EFFORTS + "，实际为：" + reasoningEffort);
+            }
+            reasoningEffort = normalized;
         }
     }
 

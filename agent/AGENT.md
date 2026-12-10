@@ -2,8 +2,8 @@
 
 > 聊天 Agent 后端平台 · vibe coding 参考
 >
-> 状态：**M3 功能已完成，但代码尚未提交**。`domain` 三层、`common/exception`、认证链路（`application/login`、`adapter/controller`、`adapter/data`、`common/security`、CORS）与对话链路（`application/chat`、`adapter/api`、`POST /chat`）全部落地，均有单测。仍未实现：`Parser` 族与工厂（返回假值，业务逻辑为零）、`adapter/mcp`、SSE 流式（M4）、服务端 system prompt 拼装、`llm.thinking.*` 的接线；M5+ 未开始。
-> 进度：**M0 / M1 / M2 / M3 已完成**。commit 对应：M0 = `4cd28c8`、`d6b5c6f`；M1 = `19cf76c`、`419c5a1`；M2 = `d977c6c`；**M3 改动仍在工作区，尚未提交**。
+> 状态：**M3 已完成并提交，M4 已完成（代码未提交）**。`domain` 三层、`common/exception`、认证链路（`application/login`、`adapter/controller`、`adapter/data`、`common/security`、CORS）与对话链路（`application/chat`、`adapter/api`、`POST /chat`、`POST /chat/stream`）全部落地，均有单测。M4 之后又补了**服务端 system prompt**（`prompts/system.md` 模板 + 可配置覆盖）、**SSE 心跳**（注释帧）与 **`llm.thinking.*` 请求接线**。仍未实现：`Parser` 族与工厂（返回假值，业务逻辑为零）、`adapter/mcp`；M5+ 未开始。
+> 进度：**M0 / M1 / M2 / M3 / M4 已完成**。commit 对应：M0 = `4cd28c8`、`d6b5c6f`；M1 = `19cf76c`、`419c5a1`；M2 = `d977c6c`；M3 = `15d2cbf`；**M4 改动仍在工作区，尚未提交**。
 > 本文档只描述**做什么、放哪里、按什么规则写**。
 
 ---
@@ -28,7 +28,7 @@
 | Web | Spring MVC（`spring-boot-starter-webmvc`） | 保持现状，不用 WebFlux |
 | LLM 调用 | **手搓 RestClient** | 不用 Spring AI / 官方 SDK；`RestTemplate` 自 7.1 起 `forRemoval`，不再使用 |
 | JSON | **Jackson 3**（`tools.jackson`，3.1.8） | Boot 4 默认，见 §11 风险 |
-| 流式 | MVC `SseEmitter` + 虚拟线程（M4 落地） | `spring.threads.virtual.enabled=true` |
+| 流式 | MVC `SseEmitter` + 虚拟线程（M4 已落地） | `spring.threads.virtual.enabled=true` |
 | 密码哈希 | `spring-security-crypto` 7.2.0 | 只用 `BCryptPasswordEncoder`，不引完整 Spring Security |
 | JWT | `com.auth0:java-jwt` 4.4.0 | jjwt 本地缺失 |
 | 鉴权入口 | 自写 `HandlerInterceptor` | 不引 Spring Security filter chain |
@@ -87,8 +87,9 @@
 src/main/java/com/agent/agent/
 ├── AgentApplication.java                        ✓ 启动类
 │
-├── config/                                      ✓（LLM + 认证 + CORS）
-│   ├── LlmConfig.java                           ✓ llmRestClient / llmStreamRestClient（RestClient + JdkClientHttpRequestFactory，超时按非流式/流式分开；JsonMapper 用 Boot 自动装配，不自己 new）
+├── config/                                      ✓（LLM + 认证 + CORS + 流式执行器）
+│   ├── LlmConfig.java                           ✓ llmRestClient（JdkClientHttpRequestFactory）/ llmStreamRestClient（SimpleClientHttpRequestFactory，读超时=空闲超时）；JsonMapper 用 Boot 自动装配，不自己 new
+│   ├── StreamConfig.java                        ✓ chatStreamExecutor：一连接一虚拟线程
 │   ├── RedisConfig.java                         ✗ 连接工厂 + 启动建向量索引
 │   ├── McpClientConfig.java                     ✗ 装配 MCP sync client
 │   ├── AuthConfig.java                          ✓ 拦截器注册 + 免鉴权路径白名单
@@ -96,6 +97,8 @@ src/main/java/com/agent/agent/
 │   └── properties/
 │       ├── LlmProperties.java                   ✓ llm.*
 │       ├── ChatProperties.java                  ✓ chat.*（条数 / 字符上限）
+│       ├── SseProperties.java                   ✓ chat.stream.heartbeat（SSE 心跳间隔）
+│       ├── PromptProperties.java                ✓ prompt.system / prompt.file（服务端提示词来源）
 │       ├── RagProperties.java                   ✗ rag.*
 │       ├── McpProperties.java                   ✗ mcp.*
 │       ├── AuthProperties.java                  ✓ auth.*（预置账号、锁定策略）
@@ -105,7 +108,8 @@ src/main/java/com/agent/agent/
 ├── adapter/
 │   ├── controller/                              ✓
 │   │   ├── AuthController.java                  ✓ 登录 / 刷新 / 登出 / me（**无注册**）
-│   │   ├── ChatController.java                  ✓ POST /chat（SSE /chat/stream 待 M4）
+│   │   ├── ChatController.java                  ✓ POST /chat（同步）+ POST /chat/stream（SSE）
+│   │   ├── SseStreamBridge.java                 ✓ AgentEvent → SSE 帧；finished / aborted 两个状态
 │   │   ├── ToolController.java                  ✗ 工具清单
 │   │   ├── KnowledgeController.java             ✗ 知识库上传/删除
 │   │   └── dto/                                 ✓
@@ -114,14 +118,14 @@ src/main/java/com/agent/agent/
 │   │       ├── CurrentUserResponse.java         ✓ id / username / createdAt（不含密码哈希）
 │   │       ├── ChatRequest.java                 ✓ messages[].role / content，@Valid 校验
 │   │       ├── ChatResponse.java                ✓ content / reasoning / finishReason
-│   │       └── AgentEventDto.java               ✗ M4
+│   │       └── AgentEventDto.java               ✗ 不再需要：SSE 数据直接用 Map 由 SseEmitter 序列化
 │   │
 │   ├── api/                                     ✓ 手搓 LLM 调用
-│   │   ├── Api.java                             ✓ provider() + chat(ChatCommand)
+│   │   ├── Api.java                             ✓ 3 方法：provider() + chat() + chatStream()
 │   │   ├── ApiFactory.java                      ✓ 按 provider() 索引 + LlmClient 路由 + 启动校验
 │   │   └── impl/
-│   │       ├── AbstractApiImpl.java             ✓ 配置校验 / HTTP / 错误码转译
-│   │       └── DeepseekApiImpl.java             ✓ 非流式：reasoning_content + usage
+│   │       ├── AbstractApiImpl.java             ✓ 配置校验 / HTTP / 错误码转译 / SSE 流读取（UTF-8、只认 data:、[DONE] 终止）
+│   │       └── DeepseekApiImpl.java             ✓ 非流式：reasoning_content + usage；流式：reasoning / content 分流
 │   │
 │   ├── parser/                                  ✓ 外部文本文件解析
 │   │   ├── Parser.java                          ✓ 3 方法：canParse(MultipartFile)/canParse(String)/parse(MultipartFile)
@@ -141,17 +145,19 @@ src/main/java/com/agent/agent/
 │       ├── McpToolProvider.java                 ✗ tools/list → ToolRegistry
 │       └── McpToolInvoker.java                  ✗ tools/call + 白名单 + 审计
 │
-├── application/                                 ✓（login / chat 已完成：M2 / M3）
+├── application/                                 ✓（login / chat 已完成：M2 / M3 / M4）
 │   ├── login/                                   ✓ ★ 登录相关
 │   │   ├── LoginService.java                    ✓ 登录 / 刷新 / 登出 / 当前用户用例
 │   │   ├── TokenService.java                    ✓ JWT 签发与校验、refresh 旋转
 │   │   ├── TokenPair.java                       ✓ access + refresh + expiresIn + userId
 │   │   └── BootstrapUserSeeder.java             ✓ 启动时按配置 SETNX 预置账号
-│   ├── chat/                                    ✓ ★ 对话用例（M3）
-│   │   ├── ChatService.java                     ✓ 校验 messages[] → 调 LlmClient（无状态）
-│   │   ├── LlmClient.java                       ✓ 出站端口：application 定义、adapter 实现
+│   ├── chat/                                    ✓ ★ 对话用例（M3 同步 / M4 流式）
+│   │   ├── ChatService.java                     ✓ 校验 messages[]（prepare，含 system prompt 注入）→ chat / stream，无状态
+│   │   ├── LlmClient.java                       ✓ 出站端口：chat + chatStream
 │   │   ├── ChatCommand.java                     ✓ 输入：messages[]
-│   │   └── ChatResult.java                      ✓ 输出：message + usage + finishReason
+│   │   ├── ChatResult.java                      ✓ 输出：message + usage + finishReason
+│   │   ├── SystemPromptProvider.java            ✓ prompt.system 优先，否则读 prompts/system.md；都没有就不发 system
+│   │   └── StreamAbortedException.java          ✓ 下游已断开，读循环必须停
 │   ├── react/
 │   │   └── ReActLoop.java                       ✗ 思考 → 工具 → 观察
 │   └── rag/
@@ -189,7 +195,7 @@ src/main/resources/
 ├── application-dev.yml                          ✓ 开发档：预置账号、调试日志（**被 .gitignore 忽略**，模板见 `application-dev.example.yml`）
 ├── application-prod.yml                         ✓ 生产档：密码走环境变量 `${ALICE_PASSWORD}`（同上，仅留 example）
 ├── redis/login-attempt.lua                      ✓ 登录失败计数脚本（INCR + EXPIRE 原子执行）
-├── prompts/                                     ○ system.md / react.md 待建
+├── prompts/                                     ✓ system.md（示例模板已落地）；react.md 待 M5 建
 
 根目录
 ├── AGENT.md                                     ✓ 本文
@@ -218,10 +224,10 @@ src/main/resources/
 
 | 类型 | 现状 | 职责 |
 |---|---|---|
-| `Api` | ✓ 2 方法 | `provider()` + `chat(ChatCommand)`（非流式）；M4 再加 `chatStream(...)`。`ChatCommand` / `ChatResult` 是 `application/chat` 的用例类型 |
-| `AbstractApiImpl` | ✓ 公共逻辑 | 持有 `RestClient`（按名注入）、`JsonMapper`、`LlmProperties.Provider`；构造期校验 `api-key` 非空；承载通用 HTTP / JSON / 错误码转译 |
-| `DeepseekApiImpl` | ✓ 非流式 | `@ConditionalOnProperty(prefix = "llm.providers.deepseek", name = "enabled", havingValue = "true")`；`provider()` 返回 `deepseek`；处理 `reasoning_content`；默认 model / base-url |
-| `ApiFactory` | ✓ 索引 + 路由 | 构造期按 `provider()` 建索引并校验 `llm.provider` 已加载；实现 `LlmClient`；`get(String)` 未命中抛 `LLM_PROVIDER_UNSUPPORTED` |
+| `Api` | ✓ 3 方法 | `provider()` + `chat(ChatCommand)` + `chatStream(ChatCommand, Consumer<AgentEvent>)`。`ChatCommand` / `ChatResult` / `AgentEvent` 是 `application/chat`、`domain/model` 的类型 |
+| `AbstractApiImpl` | ✓ 公共逻辑 | 持有两个 `RestClient`（非流式 / 流式，按名注入）、`JsonMapper`、`LlmProperties.Provider`；构造期校验 `api-key` 非空；承载通用 HTTP / JSON / 错误码转译 / SSE 流读取（`streamJson`） |
+| `DeepseekApiImpl` | ✓ 非流式 + 流式 | `@ConditionalOnProperty(prefix = "llm.providers.deepseek", name = "enabled", havingValue = "true")`；`provider()` 返回 `deepseek`；非流式处理 `reasoning_content` + usage，流式把 `delta.reasoning_content` / `delta.content` 分开发；默认 model / base-url |
+| `ApiFactory` | ✓ 索引 + 路由 | 构造期按 `provider()` 建索引并校验 `llm.provider` 已加载；实现 `LlmClient`（`chat` 与 `chatStream` 都转发给当前厂商）；`get(String)` 未命中抛 `LLM_PROVIDER_UNSUPPORTED` |
 
 **多厂商开关（§9）**：`llm.providers.<vendor>.enabled` 决定实现类是否加载（`@ConditionalOnProperty`），`llm.provider` 指定实际调用哪一家；配置的厂商未启用、或启用厂商的 `api-key` 为空，都在启动期失败。
 
@@ -230,9 +236,19 @@ src/main/resources/
 - 请求体 `stream: true`，Header `Accept: text/event-stream`。
 - 必须用 `restClient.post()...exchange((request, response) -> ...)` 读 `response.getBody()` 的 `InputStream` 逐行解析。
 - **禁止** `retrieve().body(...)` / `body(String.class)` 取流式响应——会全量缓冲，流式失效。
-- 连接超时与读超时分开配；流式读超时放宽（默认 300s）。`JdkClientHttpRequestFactory.setReadTimeout` 按**单次读取**计时，上游持续吐 token 不会触发。
+- **流式客户端必须用 `SimpleClientHttpRequestFactory`（HttpURLConnection），不能用 JDK 客户端**。实测（2026-12-10）：
+  `JdkClientHttpRequestFactory.setReadTimeout` 是**整条请求的总时限**——把读超时配成 5s、让上游每 1s 吐一片共 15s，
+  流会在第 5 秒被掐断，且异常表现为 `ResourceAccessException: I/O error ... closed`，不是超时类型。
+  HttpURLConnection 的 `setReadTimeout` 才是**空闲超时**（两次读到数据之间），配 5s 时同一条 15s 流可完整跑完。
 - 只处理 `data:` 行，遇 `data: [DONE]` 终止。
-- 客户端断连时在 `SseEmitter.onCompletion` / `onError` 关闭上游流，否则 token 白烧。
+- 客户端断连时读循环要立刻停：`SseEmitter.send` 抛 `IOException`（含 `AsyncRequestNotUsableException`）
+  → `SseStreamBridge` 转 `StreamAbortedException` → 适配器关上游连接并上抛。
+- 容器侧的断连异常（`AsyncRequestNotUsableException`）由 `GlobalExceptionHandler` 单独吞掉：
+  响应已提交且 `Content-Type: text/event-stream`，走兜底只会抛「No converter for ProblemDetail」二次异常。
+
+> 实现落点：`AbstractApiImpl.streamJson`（`exchange` + 手动查状态码 + UTF-8 逐行 + `[DONE]` 终止）；
+> `DeepseekApiImpl.chatStream`（reasoning / content 分流）；`ChatController.stream`（校验前置、`SseEmitter` 超时 0、
+> `X-Accel-Buffering: no`、虚拟线程执行）；`SseStreamBridge`（事件映射 + finished/aborted 状态 + 错误收尾）。
 
 ### 5.2 `Parser` 族（外部文本文件解析）
 
@@ -366,12 +382,12 @@ src/main/resources/
 
 ### 7.2 思维链
 
-- 请求侧开关：`llm.thinking.enabled`、`reasoning-effort`。
+- 请求侧开关：`llm.thinking.enabled`、`reasoning-effort`（`low` / `medium` / `high` / `max`）。
 - 响应侧读厂商 `reasoning_content`；不支持则留空，**不伪造**。
 - 思考与答案走**不同 SSE 事件**，永不复用同一字段。
 - 多轮对话时 `reasoning` **不回灌**进上下文（多数厂商要求剔除），只保留给前端渲染。
 
-> 现状（M3）：`llm.thinking.enabled` / `reasoning-effort` 已绑定进 `LlmProperties.Thinking`，但**尚未接入请求体**，请求里不带任何 thinking 参数。DeepSeek 的 `deepseek-reasoner` 不需要该参数（思考由模型决定），接其他厂商时再接线。
+> 现状：已接线。适配器把开关落成 OpenAI 兼容请求体的 `reasoning_effort`：`enabled=true` 发配置的强度（`medium` 由 DeepSeek 映射为 high），`enabled=false` 发 `none` **显式关闭**——不省略参数，否则会回到上游默认的「开启思考」。强度在 `LlmProperties.Thinking` 构造期校验，写错在启动期失败，不会拖到第一次对话才被上游报 400。
 
 ### 7.3 MCP
 
@@ -404,12 +420,14 @@ src/main/resources/
 |---|---|
 | 会话 id | **由客户端生成**，仅用于前端本地索引；后端不接收、不返回、不校验 |
 | 请求内容 | 每轮带 `messages[]`（`role` + `content`），数组顺序即上下文顺序，最后一条必须是 `user` |
-| system prompt | **目标**：服务端拼（提示词模板 + RAG 召回片段），客户端传来的 `system` 消息一律拒绝，**不允许**覆盖服务端提示词 |
+| system prompt | **服务端拼**：`prompt.system` 或 `prompts/system.md`（RAG 召回片段 M7 拼进来）。客户端传来的 `system` 消息一律拒绝，**不允许**覆盖服务端提示词 |
 | `reasoning` | 不回灌（§7.2）。客户端即使保存了思考过程，下一轮也**不得**放进 `messages[]` |
 | 限额 | `chat.max-messages`（默认 40）、`chat.max-context-chars`（默认 100000）在 `ChatService` 入口校验，超限抛业务错误，不发给上游 |
 | 无记忆 | 两次请求之间没有任何服务端状态；想「记住上次」只能靠前端把历史带回来 |
 
-> 现状（M3）：`system` 只做到**拒绝客户端注入**；服务端拼装尚未实现——`resources/prompts/` 仍是空目录，请求里不带任何 `system` 消息。等提示词模板落地后再补这一环。
+> 现状：system prompt 已落地——`SystemPromptProvider` 启动时读 `prompt.system`，为空则读 `prompts/system.md`；
+> `ChatService.prepare` 把它插到客户端消息之前。**校验只算客户端带来的消息**，提示词不占条数/字符额度。
+> 客户端传 `system` 仍会被 400 拒绝，无法覆盖。
 
 **取舍**：换来零服务端状态——不用建会话表、不用做迁移、用户清缓存即「删除全部记录」，隐私留在自己设备上；代价是换设备看不到旧对话、服务端无法搜索或审计对话内容、上下文可能被客户端篡改（服务端只校验形状与长度，不保证历史真实性）。
 
@@ -428,7 +446,7 @@ src/main/resources/
 | POST | `/auth/logout` | 否 | 吊销 refresh token；执行它只需要 refresh token，access 过期后客户端仍必须能登出 |
 | GET | `/auth/me` | 是 | 当前用户信息 |
 | POST | `/chat` | 是 | 同步对话（请求体带完整 `messages[]`） |
-| POST | `/chat/stream` | 是 | SSE 流式对话（同上）。**M4，未实现** |
+| POST | `/chat/stream` | 是 | SSE 流式对话（同上）。**已实现** |
 | GET | `/tools` | 是 | 工具清单（本地 + MCP）。**M5 / M6，未实现** |
 | POST | `/knowledge/documents` | 是 | 上传文档（multipart/form-data）。**M7，未实现** |
 | GET | `/knowledge/documents` | 是 | 文档列表（仅本人）。**M7，未实现** |
@@ -439,7 +457,7 @@ src/main/resources/
 >
 > **没有 `/sessions`**。聊天历史由客户端保存（§7.5），后端不提供会话读写接口。
 >
-> **当前状态（M3）**：只有 `POST /chat` 已实现（非流式）。上表标了 M4 / M5 / M6 / M7 的 5 条路径**尚未实现**，现在调用统一返回 404 `RESOURCE_NOT_FOUND`。
+> **当前状态（M4）**：`POST /chat` 与 `POST /chat/stream` 都已实现。上表标了 M5 / M6 / M7 的 4 条路径**尚未实现**，现在调用统一返回 404 `RESOURCE_NOT_FOUND`。
 
 **对话请求体**（`/chat`、`/chat/stream` 共用，`ChatRequest`）
 
@@ -469,6 +487,10 @@ src/main/resources/
 | `done` | `{"finishReason"}` | 必发 |
 | `error` | `{"code","message"}` | 与 `done` 互斥 |
 
+> M4 只发出 `reasoning` / `content` / `done` / `error`；`tool_call` / `tool_result` / `citation` 的映射已经在 `SseStreamBridge` 里写好（M5 / M6 / M7 直接复用），但当前没有任何代码会产生它们。
+>
+> **心跳**：`chat.stream.heartbeat`（默认 15s）会定时发一条 SSE 注释帧 `:ping`，防止反向代理把「模型思考期间长时间无数据」的连接判成空闲。注释行按 SSE 规范必须被客户端忽略，不属于上表的事件。
+
 **流式鉴权说明**：`/chat/stream` 是客户端先发起 POST 建连、服务端随后在该连接上推送事件。token 只在**建连时**校验一次，SSE 分片本身不携带任何凭证，因此**不需要** `?token=` 查询参数兜底。前端用 `fetch` + `ReadableStream` 读取响应体即可；原生 `EventSource` 只支持 GET 且无法自定义 Header，不适用于该端点。
 
 ---
@@ -492,8 +514,11 @@ src/main/resources/
 | `auth.bootstrap-users[]` | 空 | **仅 profile 中配置**，见下 |
 | `cors.allowed-origins` | `http://localhost:[*]`、`http://127.0.0.1:[*]` | 浏览器跨域来源模式：`*` 通配主机、`[*]` 通配端口；空列表 = 不开放跨域 |
 | `cors.max-age` | 1h | 预检结果在浏览器里的缓存时长 |
-| `chat.max-messages` | 40 | 请求侧 `messages[]` 条数上限，超限拒绝 |
-| `chat.max-context-chars` | 100000 | 请求侧所有 `content` 合计字符上限 |
+| `chat.max-messages` | 40 | 请求侧 `messages[]` 条数上限，超限拒绝（只算客户端消息） |
+| `chat.max-context-chars` | 100000 | 请求侧所有 `content` 合计字符上限（只算客户端消息） |
+| `chat.stream.heartbeat` | 15s | SSE 注释帧间隔，防代理掐空闲连接；0 / 负数 = 关闭 |
+| `prompt.system` | 空 | 内联 system prompt；非空时优先于 `prompt.file` |
+| `prompt.file` | `classpath:prompts/system.md` | 提示词模板路径；文件不存在只 warn，按无提示词处理 |
 | `llm.provider` | deepseek | 实际调用的厂商；必须是 `llm.providers` 中 `enabled=true` 的键 |
 | `llm.providers.<vendor>.enabled` | deepseek: true | 是否加载该厂商实现类（`@ConditionalOnProperty`） |
 | `llm.providers.<vendor>.base-url` | deepseek: `https://api.deepseek.com` | 厂商接口地址 |
@@ -502,9 +527,9 @@ src/main/resources/
 | `llm.embedding-model` | — | |
 | `llm.embedding-dim` | 1536 | 必须与索引维度一致 |
 | `llm.timeout` | 60s | 非流式 |
-| `llm.stream-read-timeout` | 300s | 流式读超时 |
-| `llm.thinking.enabled` | true | |
-| `llm.thinking.reasoning-effort` | medium | low / medium / high |
+| `llm.stream-read-timeout` | 300s | 流式**空闲超时**（两次读到数据之间）；不是整条流的总时长 |
+| `llm.thinking.enabled` | true | 请求侧是否让模型思考；关闭时发 `reasoning_effort=none` |
+| `llm.thinking.reasoning-effort` | medium | low / medium / high / max；写错在启动期失败 |
 | `rag.top-k` | 5 | |
 | `rag.chunk-size` / `chunk-overlap` | 500 / 80 | |
 | `rag.index-name` | `idx:chunk` | |
@@ -513,7 +538,7 @@ src/main/resources/
 | `mcp.tool-timeout` | 30s | |
 | `mcp.allowed-tools` | 空 | 空=全部允许，生产建议白名单 |
 
-> 现状（M3）：`llm.thinking.*`、`rag.*`、`mcp.*` 三组键已经写进 `application.yml`，但**还没有任何类绑定或使用它们**（`RagProperties` / `McpProperties` 尚未创建，`thinking` 未接进请求体）；现在改这几组配置不会产生任何行为。`llm.embedding-model` / `embedding-dim` 已绑定进 `LlmProperties`，同样等 M7 才用到。
+> 现状：`llm.thinking.*` 已绑定并接入请求体（见 §7.2）。`rag.*`、`mcp.*` 两组键已经写进 `application.yml`，但**还没有任何类绑定或使用它们**（`RagProperties` / `McpProperties` 尚未创建）；现在改这两组配置不会产生任何行为。`llm.embedding-model` / `embedding-dim` 已绑定进 `LlmProperties`，同样等 M7 才用到。
 
 **多厂商**：新增一家 = 在 `llm.providers` 加一段 + 一个 `XxxApiImpl`（`@ConditionalOnProperty` 用同一前缀），`ApiFactory` 与 Controller 不用改。`llm.providers.<vendor>.enabled=false` 时该实现类不会进容器；`llm.provider` 指向未启用的厂商、或启用厂商的 `api-key` 为空，都在启动期抛异常。
 
@@ -540,13 +565,13 @@ src/main/resources/
 | M1 ✅ | `domain` 三包（`model` / `user` / `tool`）+ `common/exception`（`ErrorCode` / `AgentException` / `GlobalExceptionHandler`），均含单测 | 已验收：`./mvnw clean test` 全绿 |
 | M2 ✅ | 认证：`RedisUserStore`（含 SETNX）+ `BootstrapUserSeeder` + `LoginService` + `TokenService` + `AuthController` + `AuthInterceptor` + CORS | 已验收：启动预置账号可登录拿 token，带 token 访问受保护接口通过、无 token 被拒；`OPTIONS` 预检 200；`./mvnw test -Dredis.it=true` 全绿 |
 | M3 ✅ | 定 `Api` 契约 → `AbstractApiImpl` 通用逻辑 → `DeepseekApiImpl` 非流式 → `ChatService`（含 `messages[]` 校验）→ `POST /chat`；多厂商配置开关（§9） | 已验收：预置账号登录拿 token；带历史消息的 `POST /chat` 返回答案与思维链；无 token 401；空 messages / 末尾非 user / 超条数 / 超字符 400；上游 5xx 502。已用真实 DeepSeek key 冒烟（`deepseek-chat` / `deepseek-reasoner`），边界错误用假上游覆盖。2026-12-10 复核：`./mvnw test` 229 项全绿（10 项 Redis 集成测试跳过），并用本地假上游端到端复现上述全部验收项 |
-| M4 | SSE 端点 + 虚拟线程 + `reasoning`/`content` 分流 | 思考流与答案流分离可见 |
+| M4 ✅ | SSE 端点 + 虚拟线程 + `reasoning`/`content` 分流 | 已验收（2026-12-10，本地假上游 + 真实 HTTP）：`curl -N` 按序收到 `reasoning` → `content` → `done`，中文无乱码；无 token 401、空 messages 400（都在建连前，不进 SSE）；上游 500 → 200 + `error`/`LLM_UPSTREAM_ERROR`；上游静默超过 `stream-read-timeout=5s` → `error`/`LLM_TIMEOUT`；持续吐字 15s 的慢流不被 5s 配置掐断（证明读超时是空闲而非总时限）；`curl --max-time 2` 中断后日志只有一条「客户端已断开」，无二次异常。补充验收：心跳配 2s 时，15s 慢流收到 7 条 `:ping` 注释帧且 `done` 之后不再发；system prompt 生效后上游收到的角色序列为 `["system","user"]`（同步与流式一致） |
 | M5 | `ReActLoop` + 首个本地 `Tool`（注册进 `ToolRegistry`） | 模型能自主调一个本地工具 |
 | M6 | MCP provider/invoker + 白名单 + 审计 | 接入 filesystem server 成功调用 |
 | M7 | `TextParserImpl` + `ParserFactory.get` + `IngestionService` + `RetrievalService` + `Citation` | 上传 md 后回答能引用原文 |
 | M8 | 限流（按 userId）+ 上下文限额调优（**无服务端会话持久化**，历史由客户端持有） | 超频请求被拒；同一用户连续请求之间无残留状态 |
 
-> **提交状态**：M0 = `4cd28c8`、`d6b5c6f`；M1 = `19cf76c`、`419c5a1`；M2 = `d977c6c`；**M3 改动仍在工作区，尚未提交**。
+> **提交状态**：M0 = `4cd28c8`、`d6b5c6f`；M1 = `19cf76c`、`419c5a1`；M2 = `d977c6c`；M3 = `15d2cbf`；**M4 改动仍在工作区，尚未提交**。
 
 ---
 
@@ -568,3 +593,6 @@ src/main/resources/
 | 12 | **没有服务端历史**：换设备、清浏览器缓存即丢对话；服务端无法搜索、导出或用对话内容做审计。这是有意的取舍（§7.5），不是待修 bug |
 | 13 | **CORS 白名单配成 `*` 等于任何网页都能拿用户的 token 调接口**：Bearer 令牌存在浏览器里，宽松的跨域配置会让恶意页面直接借用户的身份。生产只列真实域名，别用通配；CORS 也不是 CSRF 防护 |
 | 14 | **dev 的 LLM key 写在 `application-dev.yml`**：只靠 `.gitignore` 兜底，`git add -f`、复制文件到别处、把整个目录打 zip 都会泄露。prod 必须走环境变量；换 key 要重启（配置在启动期绑定） |
+| 15 | **流式客户端不能用 JDK HttpClient**：`JdkClientHttpRequestFactory.setReadTimeout` 是整条请求的总时限（实测：5s 配置把 15s 慢流的第 5 秒掐断），流式必须用 `SimpleClientHttpRequestFactory`（HttpURLConnection，空闲超时）。改回 JDK 客户端会让长回答被截断 |
+| 16 | **反向代理会缓冲 SSE**：nginx 默认 `proxy_buffering on` 会把逐片推送攒成大块（甚至等流结束），表现为「前端一直空白然后一次性出现」。后端已发 `X-Accel-Buffering: no`，代理侧仍要确认关闭缓冲、关闭压缩（gzip 也会延迟 flush） |
+| 17 | **客户端断开是常态，不是异常**：`SseEmitter.send` 抛 `IOException`/`AsyncRequestNotUsableException`，`GlobalExceptionHandler` 已单独吞掉后者；若以后改异常处理，注意别让兜底 handler 在已提交的 `text/event-stream` 上写 ProblemDetail |

@@ -6,6 +6,7 @@ import com.agent.agent.application.chat.LlmClient;
 import com.agent.agent.common.exception.AgentException;
 import com.agent.agent.common.exception.ErrorCode;
 import com.agent.agent.config.properties.LlmProperties;
+import com.agent.agent.domain.model.AgentEvent;
 import org.springframework.stereotype.Component;
 
 import java.util.Collections;
@@ -13,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * 厂商实现的注册表 + 当前厂商的路由。
@@ -59,6 +61,11 @@ public class ApiFactory implements LlmClient {
     @Override
     public ChatResult chat(ChatCommand command) {
         return byProvider.get(activeProvider).chat(command);
+    }
+
+    @Override
+    public void chatStream(ChatCommand command, Consumer<AgentEvent> sink) {
+        byProvider.get(activeProvider).chatStream(command, sink);
     }
 
     /**
