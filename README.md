@@ -2,7 +2,7 @@
 
 > 自建的聊天 Agent 后端：把订阅的 API Key 变成你自己的 AI 服务，本地网页和手机 App 直接调用。
 
-**状态：骨架期** —— 项目结构与接口契约已定，登录/用户目录已建，业务逻辑尚未实现，**当前无法直接运行使用**。进度见[路线图](#路线图)。
+**状态：M1 已完成** —— 依赖与配置、dev/prod profile、LLM 出站客户端（`RestClient`）、领域模型（用户 / 消息 / 工具 / 文档 / 流式事件）、错误码与全局异常处理均已就绪；服务能启动、`GET /health` 可通，但登录与对话业务尚未实现，**暂时还不能聊天**。进度见[路线图](#路线图)。
 
 ---
 
@@ -14,7 +14,7 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 
 - 用**订阅的 API Key**（按量计费）替代网页端的免费额度，不再受网页限额约束；
 - 后端跑在服务器上，**本地网页、手机 App、命令行**都能调同一个地址，多端共享一份 Key；
-- 带**账号登录**，家人或小团队成员各用各的会话与知识库，互不干扰；
+- 带**账号登录**，家人或小团队成员各用各的知识库，互不干扰（聊天历史留在各自设备上）；
 - 顺手把网页端没有的能力做上去——思维链流式输出、MCP 外部工具、私有知识库检索（RAG）。
 
 简单说：**网页端能聊的，它都能聊；网页端没有的，它多出来。**
@@ -25,21 +25,24 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 
 一个 Spring Boot 后端服务，对外提供 RESTful API + SSE 流式接口，带 JWT 登录鉴权。
 
+**后端不保存对话内容**：会话与历史消息由前端自己存（网页 `localStorage`、App 本地文档），每轮请求把 `messages[]` 带上来，服务端算完即忘。因此服务是无状态的、没有 `/sessions` 接口，也没有会话表。
+
 | 能力 | 说明 |
 |---|---|
 | 账号登录 | 登录 / 刷新令牌 / 登出，JWT Bearer 鉴权。**账号由管理员预置，不开放注册** |
-| 数据隔离 | 会话、知识库、检索结果均按用户隔离 |
+| 数据隔离 | 知识库文档与检索结果按用户隔离；对话内容根本不落后端 |
 | 流式对话 | SSE 逐字返回，思考过程与最终答案分开推送 |
 | 深度思考 | 模型支持时透出思维链（reasoning content），前端可折叠展示 |
 | MCP 工具 | 接入 MCP 协议的外部工具/资源，让模型能查文件、访问接口 |
 | 知识库 RAG | 上传文档，向量存 Redis，回答时自动引用原文 |
-| 多轮会话 | 会话持久化，支持上下文窗口管理 |
+| 多轮对话 | 上下文由客户端随请求上传，服务端按 `chat.max-messages` / `chat.max-context-chars` 兜底 |
 
 ## 它不是什么
 
 - **不是**网页端 UI：本项目只做后端，前端（网页 / App）另行实现
 - **不是**开放注册的服务：没有注册入口，账号靠配置文件预置，适合自用与熟人小圈子
 - **不是**面向公网的 SaaS：**没有**计费、配额、权限分级、第三方登录
+- **不是**会话存储或同步服务：聊天记录不落后端，换设备看不到旧对话，服务端也搜索不到
 - **不是**模型的替代品：它只是大模型之上的一层编排，算力仍来自你订阅的厂商
 
 ---
@@ -47,11 +50,11 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 ## 架构
 
 ```
-本地网页 / 手机 App / curl
-          │  HTTP + SSE  (Authorization: Bearer <token>)
+本地网页 / 手机 App / curl        ← 会话与历史消息存在客户端（localStorage / 本地文档）
+          │  HTTP + SSE  (Authorization: Bearer <token>)，每轮自带 messages[]
           ▼
 ┌────────────────────────────────────┐
-│   chatAgent 后端（你的服务器）      │
+│   chatAgent 后端（你的服务器，无状态）│
 │                                    │
 │   接入层   鉴权拦截 → SSE / REST    │
 │   编排层   登录 · ReAct 推理循环    │
@@ -63,7 +66,7 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
    DeepSeek / 其他 OpenAI 兼容 API
 ```
 
-分层遵循端口-适配器：领域层不依赖框架，LLM 调用是**手写 `RestTemplate`**，不引入 Spring AI，行为完全可控。
+分层遵循端口-适配器：领域层不依赖框架，LLM 调用是**手写 `RestClient`**，不引入 Spring AI，行为完全可控。
 
 登录部分刻意只用了 `spring-security-crypto`（密码哈希）和 `java-jwt`（令牌签发），没有引入完整的 Spring Security，避免为一件 Bearer 校验的事背上整套 filter chain。
 
@@ -75,23 +78,25 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| M0 | 依赖与配置、profile 拆分、RestTemplate 装配、启动可跑 | ⬜ 未开始 |
-| M1 | 领域模型（用户、消息、工具）、错误码体系 | ⬜ 未开始 |
+| M0 | 依赖与配置、profile 拆分、RestClient 装配、启动可跑 | ✅ 已完成 |
+| M1 | 领域模型（用户、消息、工具）、错误码体系 | ✅ 已完成 |
 | M2 | 登录鉴权：预置账号、登录、JWT | ⬜ 未开始 |
-| M3 | 单轮同步对话 `POST /chat` | ⬜ 未开始 |
+| M3 | 同步对话 `POST /chat`（请求带 `messages[]` 历史） | ⬜ 未开始 |
 | M4 | SSE 流式 + 思维链分流 | ⬜ 未开始 |
 | M5 | ReAct 循环 + 本地工具 | ⬜ 未开始 |
 | M6 | MCP 外部工具接入 | ⬜ 未开始 |
 | M7 | 文档解析 + RAG（Redis 向量） | ⬜ 未开始 |
-| M8 | 会话持久化、限流 | ⬜ 未开始 |
+| M8 | 限流 + 上下文限额调优（不做服务端会话存储） | ⬜ 未开始 |
 
 **M3 完成即可登录后日常聊天**，后面几个阶段是能力增强。
+
+> **M0 验收（已通过）**：`./mvnw clean package` 与 `./mvnw test` 全绿；`java -jar target/agent-0.0.1-SNAPSHOT.jar` 启动后 `curl localhost:8080/health` 返回 `{"status":"UP"}`。
 
 ---
 
 ## 快速开始
 
-> ⚠️ 当前代码尚不可用，以下为 M3 完成后的目标形态。
+> ⚠️ 目前只到 M1：领域模型与错误码体系已就绪，但**还没有任何业务接口**，服务能启动、`GET /health` 可通。下面的登录与对话命令属于 M3 完成后的目标形态，现在执行会 404。
 
 ### 前置
 
@@ -101,7 +106,7 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 
 ### 配置账号
 
-项目**没有注册接口**，账号在 profile 配置里预置，启动时自动写入 Redis。
+项目**没有注册接口**，账号在 profile 配置里预置，启动时自动写入 Redis。账号**不分级**，没有 role 字段、没有管理员特权，数据一律按用户隔离。
 
 `application-dev.yml`：
 
@@ -110,7 +115,6 @@ auth:
   bootstrap-users:
     - username: alice
       password: dev-password
-      role: ADMIN
 ```
 
 `application-prod.yml` 里密码走环境变量，不要写明文：
@@ -120,7 +124,6 @@ auth:
   bootstrap-users:
     - username: alice
       password: ${ALICE_PASSWORD}
-      role: ADMIN
 ```
 
 预置采用 `SETNX`：**已存在的用户名会跳过，不覆盖、不重置密码**。要加人就在配置里加一条再重启；要改密码得直接改 Redis。
@@ -151,13 +154,17 @@ curl -X POST http://localhost:8080/api/v1/auth/login \
   -d '{"username":"alice","password":"dev-password"}'
 ```
 
-同步对话：
+同步对话（`messages[]` 就是前端存的那份历史，最后一条必须是用户消息）：
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/chat \
   -H 'Content-Type: application/json' \
   -H 'Authorization: Bearer <accessToken>' \
-  -d '{"message":"你好"}'
+  -d '{"messages":[
+        {"role":"user","content":"你好"},
+        {"role":"assistant","content":"你好，有什么可以帮你？"},
+        {"role":"user","content":"解释一下快速排序"}
+      ]}'
 ```
 
 流式对话（可看到思考过程）：
@@ -166,14 +173,16 @@ curl -X POST http://localhost:8080/api/v1/chat \
 curl -N -X POST http://localhost:8080/api/v1/chat/stream \
   -H 'Content-Type: application/json' \
   -H 'Authorization: Bearer <accessToken>' \
-  -d '{"message":"解释一下快速排序"}'
+  -d '{"messages":[{"role":"user","content":"解释一下快速排序"}]}'
 ```
+
+后端**不返回会话 id**，也不保存这一轮问答。前端自己维护会话对象，下一轮把新消息追加到 `messages` 末尾再发。
 
 ---
 
 ## API 速览
 
-统一前缀 `/api/v1`。除 `login` 与 `refresh` 外，全部需要 `Authorization: Bearer <token>`。
+统一前缀 `/api/v1`。除 `login` 与 `refresh` 外，全部需要 `Authorization: Bearer <token>`。错误统一返回 RFC 9457 `ProblemDetail`，前端用其中的 `code` 字段分支判断。
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
@@ -181,11 +190,8 @@ curl -N -X POST http://localhost:8080/api/v1/chat/stream \
 | POST | `/auth/refresh` | 否 | 刷新令牌 |
 | POST | `/auth/logout` | 是 | 登出，吊销 refresh token |
 | GET | `/auth/me` | 是 | 当前用户 |
-| POST | `/chat` | 是 | 同步对话 |
-| POST | `/chat/stream` | 是 | SSE 流式对话 |
-| GET | `/sessions` | 是 | 会话列表 |
-| GET | `/sessions/{id}` | 是 | 会话详情 |
-| DELETE | `/sessions/{id}` | 是 | 删除会话 |
+| POST | `/chat` | 是 | 同步对话（请求体带完整 `messages[]`） |
+| POST | `/chat/stream` | 是 | SSE 流式对话（同上） |
 | GET | `/tools` | 是 | 可用工具清单 |
 | POST | `/knowledge/documents` | 是 | 上传文档入库 |
 | GET | `/knowledge/documents` | 是 | 文档列表 |
@@ -194,6 +200,8 @@ curl -N -X POST http://localhost:8080/api/v1/chat/stream \
 
 SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）、`tool_call`、`tool_result`、`citation`、`done`、`error`。
 
+> **没有 `/sessions` 接口**：会话与历史归客户端所有（网页 `localStorage` / App 本地文档），后端不留副本。请求侧长度由 `chat.max-messages`（默认 40）与 `chat.max-context-chars`（默认 100000）兜底，超限直接拒绝，不静默截断。
+>
 > `/chat/stream` 和其他接口一样用 Bearer 头鉴权——token 在建连时校验一次，流本身不再带凭证，所以不需要 `?token=` 之类的兜底。前端用 `fetch` 读响应流即可；浏览器原生 `EventSource` 只支持 GET 且不能加请求头，不适用。
 
 ---
@@ -209,6 +217,8 @@ SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）�
 | `JWT_SECRET` | 令牌签名密钥，**至少 32 字节，务必固定保存** |
 | `REDIS_HOST` / `REDIS_PORT` | Redis 地址 |
 | `MCP_REMOTE_URL` | 远程 MCP 服务地址（可选） |
+
+另有 `chat.max-messages` / `chat.max-context-chars` 两个上限，写在 `application.yml` 里，不通过环境变量注入。
 
 profile 相关：
 
@@ -254,7 +264,7 @@ agent/
 ├── src/main/java/com/agent/agent/
 │   ├── adapter/        # 接入与出站：controller / api(LLM) / parser / data / mcp
 │   ├── application/    # 编排：login、ChatService、ReAct 循环、RAG
-│   ├── domain/         # 领域：user、model、tool、session
+│   ├── domain/         # 领域：user、model、tool（无会话：历史由客户端持有）
 │   ├── config/         # 装配与配置绑定
 │   └── common/         # 错误码、全局异常、鉴权拦截器
 ├── src/main/resources/ # application.yml / -dev / -prod、提示词模板
@@ -266,7 +276,7 @@ agent/
 
 ## 技术栈
 
-Java 21 · Spring Boot 4.2.0 · Spring MVC · 手写 RestTemplate · JWT（java-jwt）· BCrypt · Redis（向量检索）· MCP Java SDK
+Java 21 · Spring Boot 4.2.0 · Spring MVC · 手写 RestClient· JWT（java-jwt）· BCrypt · Redis（向量检索）· MCP Java SDK
 
 ---
 

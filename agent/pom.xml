@@ -46,7 +46,7 @@
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
 
-        <!-- Redis：用户 / 会话 / 文档元数据 / 向量检索，阻塞式 Lettuce -->
+        <!-- Redis：用户 / 文档元数据 / 向量检索，阻塞式 Lettuce（会话历史由客户端保存，不落库） -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-redis</artifactId>

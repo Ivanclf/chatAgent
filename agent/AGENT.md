@@ -2,8 +2,8 @@
 
 > 聊天 Agent 后端平台 · vibe coding 参考
 >
-> 状态：骨架已成形（2 端口 + 2 抽象基类 + 2 具体实现 + 2 注册表工厂；登录/用户目录已建但为空），业务逻辑为零。
-> 进度：**M0 已完成**（Java 21 + 依赖补全 + 基础档与 dev/prod 配置档 + `LlmConfig`；`/health` 可通）。
+> 状态：骨架已成形，M1 已完成。`domain` 三层（`user` / `model` / `tool`）与 `common/exception` 全部落地，均有单测。仍是空壳：`Api` / `Parser` 两族与两个工厂（业务逻辑为零）、`common/security`、`application`、`adapter/controller`、`adapter/data`、`adapter/mcp`。登录链路与对话均未实现。
+> 进度：**M0 已完成**（Java 21 + 依赖补全 + 基础档与 dev/prod 配置档 + `LlmConfig` 装配 `RestClient`；`/health` 可通）。对应 commit `4cd28c8`、`d6b5c6f`。
 > 本文档只描述**做什么、放哪里、按什么规则写**。
 
 ---
@@ -14,7 +14,7 @@
 
 在大模型之上做一层可控的推理编排：多用户登录、思维链流式输出、MCP 外部工具、Redis 向量检索的简单 RAG。
 
-**不做**：前端 UI、公开注册、计费与配额、权限分级、多模态。
+**不做**：前端 UI、公开注册、计费与配额、权限分级（用户不分级，所有账号权限相同）、多模态。
 
 ---
 
@@ -53,7 +53,9 @@
 - `application` 只依赖 `domain` 的抽象，不 `new` 任何适配器。
 - 端口（接口）放 `domain`；纯 I/O 端口（如 Parser）放 `adapter` 自身包内即可。
 - 上游错误（LLM / MCP / Redis / 解析）必须转译成本项目 `ErrorCode`，禁止原样透出。
-- **所有业务数据按 `userId` 隔离**：会话、知识库文档、RAG 分块都必须带归属，禁止跨用户读写。
+- **所有业务数据按 `userId` 隔离**：知识库文档、RAG 分块都必须带归属，禁止跨用户读写。
+- **会话历史不落后端**：聊天记录由客户端保存（网页 `localStorage` / App 本地文档），请求自带 `messages[]`。
+  因此后端**无状态**：不生成会话 id、不回写历史、不跨请求记忆；`ChatService` 每次调用都是一次性的。
 
 **账号规则**
 
@@ -99,7 +101,6 @@ src/main/java/com/agent/agent/
 │   ├── controller/                              ○
 │   │   ├── AuthController.java                  ✗ 登录 / 刷新 / 登出 / me（**无注册**）
 │   │   ├── ChatController.java                  ✗ POST /chat、SSE /chat/stream
-│   │   ├── SessionController.java               ✗ 会话 CRUD
 │   │   ├── ToolController.java                  ✗ 工具清单
 │   │   ├── KnowledgeController.java             ✗ 知识库上传/删除
 │   │   └── dto/                                 ○
@@ -126,7 +127,6 @@ src/main/java/com/agent/agent/
 │   ├── data/                                    ○
 │   │   ├── RedisUserStore.java                  ✗ 用户读写（实现 UserRepository），含 SETNX 建号
 │   │   ├── RedisVectorStore.java                ✗ FT.CREATE / FT.SEARCH
-│   │   ├── RedisSessionStore.java               ✗ 会话读写（按 userId 隔离）
 │   │   └── RedisDocumentStore.java              ✗ 文档元数据
 │   │
 │   └── mcp/                                     ○
@@ -138,7 +138,7 @@ src/main/java/com/agent/agent/
 │   │   ├── LoginService.java                    ✗ 登录 / 刷新 / 登出用例
 │   │   ├── TokenService.java                    ✗ JWT 签发与校验
 │   │   └── BootstrapUserSeeder.java             ✗ 启动时按配置 SETNX 预置账号
-│   ├── ChatService.java                         ✗ ★ 唯一对话入口
+│   ├── ChatService.java                         ✗ ★ 唯一对话入口（无状态，入参是 messages[]）
 │   ├── react/
 │   │   └── ReActLoop.java                       ✗ 思考 → 工具 → 观察
 │   └── rag/
@@ -146,27 +146,24 @@ src/main/java/com/agent/agent/
 │       └── RetrievalService.java                ✗ KNN 召回 → 拼提示词
 │
 ├── domain/
-│   ├── user/                                    ○ ★ 登录相关
-│   │   ├── User.java                            ✗ id / username / passwordHash / role / createdAt
-│   │   └── UserRepository.java                  ✗ 端口（含 createIfAbsent）
-│   ├── model/                                   ○
-│   │   ├── Message.java                         ✗ 含 reasoning
-│   │   ├── Conversation.java                    ✗ 含 userId
-│   │   ├── ToolCall.java                        ✗
-│   │   ├── ToolResult.java                      ✗
-│   │   ├── AgentEvent.java                      ✗ 流式事件
-│   │   └── Document.java                        ✗ 含 userId
-│   ├── tool/                                    ○
-│   │   ├── Tool.java                            ✗ 端口
-│   │   └── ToolRegistry.java                    ✗ 统一注册查找
-│   └── session/                                 ○
-│       └── SessionRepository.java               ✗ 端口
+│   ├── user/                                    ✓ ★ 登录相关
+│   │   ├── User.java                            ✓ record：id / username / passwordHash / createdAt，构造期校验并拒收明文
+│   │   └── UserRepository.java                  ✓ 端口：findById / findByUsername / createIfAbsent
+│   ├── model/                                   ✓
+│   │   ├── Message.java                         ✓ role / content / reasoning / toolCalls / toolCallId，构造期校验角色配对
+│   │   ├── ToolCall.java                        ✓ id / name / arguments（不可变快照）
+│   │   ├── ToolResult.java                      ✓ content / isError，ok() / error()
+│   │   ├── AgentEvent.java                      ✓ sealed：7 种流式事件，对应 §8 的 SSE 事件名
+│   │   └── Document.java                        ✓ id / userId / fileName / size / createdAt（仅元数据）
+│   ├── tool/                                    ✓
+│   │   ├── Tool.java                            ✓ 端口：name / description / parametersSchema / invoke
+│   │   └── ToolRegistry.java                    ✓ 注册（重名即炸）/ get（未命中抛）/ list（按名字排序）
 │
 └── common/
-    ├── exception/                               ○
-    │   ├── AgentException.java                  ✗
-    │   ├── ErrorCode.java                       ✗ 含 AUTH_* 错误码
-    │   └── GlobalExceptionHandler.java          ✗
+    ├── exception/                               ✓
+    │   ├── ErrorCode.java                       ✓ 码名 + HTTP 状态 + 用户文案；AUTH_* / CHAT_* / TOOL_* / DOC_* …
+    │   ├── AgentException.java                  ✓ 业务异常，detail 面向用户、cause 只进日志
+    │   └── GlobalExceptionHandler.java          ✓ @RestControllerAdvice，异常 → ProblemDetail
     └── security/                                ✗ 待建
         ├── AuthInterceptor.java                 ✗ 校验 Bearer token，写入当前用户上下文
         ├── UserContext.java                     ✗ ThreadLocal 持有 userId
@@ -192,7 +189,10 @@ src/main/resources/
 | 上传形态 | **`MultipartFile`**（`multipart/form-data`），走 Spring MVC 文件上传 |
 | 登录结构 | **`application/login`（用例）+ `domain/user`（实体与端口）**，控制器与存储分别落 `adapter/controller`、`adapter/data` |
 | 账号来源 | **无公开注册**，靠配置预置（`SETNX`）+ 运维手写 Redis |
+| **用户分级** | **不做，`User` 无 role 字段**。没有运行时的账号管理接口，也就没有「谁有权建号」的判定；数据一律按 `userId` 隔离，谁登录都只能看自己的知识库。`auth.bootstrap-users[]` 只写 `username` / `password` |
+| **会话与历史** | **不存后端**。网页存 `localStorage`、App 存本地文档，后端无 `/sessions` 接口、无会话表、无服务端上下文；每个请求自带完整 `messages[]`，服务端算完就忘（契约见 §8） |
 | 流式鉴权 | **只需 Bearer 头**，SSE 分片不携带 token，不需要 `?token=` 兜底 |
+| **工具注册表** | `ToolRegistry` 是 **domain 具体类**（有状态的共享实例），不是端口；由 `config` 声明为单例 Bean 注入，domain 不引 Spring 注解。重名在启动期抛异常 |
 
 ---
 
@@ -229,18 +229,23 @@ src/main/resources/
 
 **待补实现**：`TextParserImpl`（txt/md，本期必需）、`PdfParserImpl`（可选，需 `pdfbox`）。
 
-### 5.3 登录与用户（目录已建，全部待实现）
+### 5.3 登录与用户（`User` / `UserRepository` 已实现，其余待建）
 
-| 类型 | 归属 | 职责 |
-|---|---|---|
-| `User` | `domain/user` | 纯领域对象：`id`、`username`、`passwordHash`、`role`、`createdAt`。**不存明文密码** |
-| `UserRepository` | `domain/user` | 端口：`findByUsername`、`findById`、`createIfAbsent` |
-| `LoginService` | `application/login` | 登录、刷新、登出三个用例；密码校验与失败计数都在这里 |
-| `TokenService` | `application/login` | 签发 / 校验 access token；refresh token 落 Redis 以支持吊销 |
-| `BootstrapUserSeeder` | `application/login` | `ApplicationRunner`，启动时按 `auth.bootstrap-users` 用 `SETNX` 建号 |
-| `AuthController` | `adapter/controller` | `/api/v1/auth/**`，只做参数绑定与响应组装。**无 register** |
-| `AuthInterceptor` | `common/security` | 校验 `Authorization: Bearer`，解析出 `userId` 写入 `UserContext`，`afterCompletion` 清理 |
-| `PasswordHasher` | `common/security` | 封装 `BCryptPasswordEncoder`，禁止业务代码直接调用哈希库 |
+| 类型 | 归属 | 职责 | 状态 |
+|---|---|---|---|
+| `User` | `domain/user` | 纯领域对象：`id`、`username`、`passwordHash`、`createdAt`。**不存明文密码**；`create(...)` 生成 UUID 与 `createdAt`；校验在紧凑构造器里。**无 role 字段**（见 §4 决策） | ✓ |
+| `UserRepository` | `domain/user` | 端口：`findByUsername`、`findById`、`createIfAbsent`（`SETNX` 语义，`false` 仅表示用户名已占用） | ✓ |
+| `LoginService` | `application/login` | 登录、刷新、登出三个用例；密码校验与失败计数都在这里 | ✗ |
+| `TokenService` | `application/login` | 签发 / 校验 access token；refresh token 落 Redis 以支持吊销 | ✗ |
+| `BootstrapUserSeeder` | `application/login` | `ApplicationRunner`，启动时按 `auth.bootstrap-users` 用 `SETNX` 建号 | ✗ |
+| `AuthController` | `adapter/controller` | `/api/v1/auth/**`，只做参数绑定与响应组装。**无 register** | ✗ |
+| `AuthInterceptor` | `common/security` | 校验 `Authorization: Bearer`，解析出 `userId` 写入 `UserContext`，`afterCompletion` 清理 | ✗ |
+| `PasswordHasher` | `common/security` | 封装 `BCryptPasswordEncoder`，禁止业务代码直接调用哈希库 | ✗ |
+
+**`User` 的两条硬约束**（实现存储时不要绕过）
+
+- 密码只以 BCrypt 哈希形式进 `User`：构造器校验「`$2a$/$2b$/$2y$` 开头、60 字符」，传明文直接 `IllegalArgumentException`。哈希由 `PasswordHasher` 算，比对由 `LoginService` 做。
+- 字段非法属于**编程错误**，抛 `IllegalArgumentException` 而不是 `AgentException`——`AgentException` 留给可返回给客户端的业务错误（M1 建）。
 
 **认证方案（定案）**
 
@@ -257,6 +262,75 @@ src/main/resources/
 
 > 用户存 Redis 是当前的简单选择：项目已依赖 Redis，不额外引数据库。若后续要复杂查询/多表关联，再迁 `spring-boot-starter-data-jpa`。
 
+### 5.4 `Tool` 族（工具端口与注册表）
+
+| 类型 | 现状 | 职责 |
+|---|---|---|
+| `Tool` | ✓ 4 方法 | 端口：`name` / `description` / `parametersSchema` / `invoke(Map)`。本地工具（M5）与 MCP 工具（M6）**共用同一接口** |
+| `ToolRegistry` | ✓ 注册 + 查找 | domain 具体类：`register` 校验名字与必填项、重名抛 `IllegalStateException`；`get` 未命中抛 `IllegalArgumentException`；`list()` 按名字排序、不可修改 |
+| `ToolResult` | ✓ `domain/model` | `content` + `isError`，配套 `ok()` / `error()`。**工具跑完了但报错**用 `isError = true`；**调用压根没发生**（超时、依赖不可用）才抛异常 |
+
+**三条口径（写实现时别绕开）**
+
+- `parametersSchema()` 返回 JSON Schema **原文**（如 `{"type":"object",...}`），不是对象树：domain 不引 Jackson（§3），MCP 的 `tools/list` schema 可原样透传，不经二次编码。
+- `invoke` 收 `Map<String, Object>`——已解析的 JSON 对象；空参传空 Map，**不传 `null`**；工具内不要再解析 JSON 文本。
+- 超时、返回体大小上限、白名单、审计日志**不在 `Tool` 里**，全部归调用方（§7.3）。策略放工具实现里，就得每个工具重写一遍，且容易漏。
+
+> 工具名同时是注册键与模型看到的 function name，按 `[A-Za-z0-9_-]{1,64}` 校验（与 OpenAI function calling 一致）：空格 / 中文 / 超长在启动期拦下，不留到上游报 400。
+
+### 5.5 `domain/model` 族（对话与知识库模型）
+
+| 类型 | 字段 | 关键约束 |
+|---|---|---|
+| `Message` | `role` / `content` / `reasoning` / `toolCalls` / `toolCallId` | 角色与附加字段配对校验（见下）；`reasoning` 无思考时为 `null`，**不用空串**（空串会和「吐了空白思考」混） |
+| `ToolCall` | `id` / `name` / `arguments` | 参数是**不可变快照**，保留键顺序，允许 `null` 值 |
+| `ToolResult` | `content` / `isError` | 工具报错 → `isError = true`；调用压根没发生 → 抛异常 |
+| `AgentEvent` | sealed：`Reasoning` / `Content` / `ToolCallRequested` / `ToolCallFinished` / `Citation` / `Done` / `Failed` | 与 §8 的 SSE 事件一一对应；`Done` 与 `Failed` 互斥且必为最后一帧 |
+| `Document` | `id` / `userId` / `fileName` / `size` / `createdAt` | `userId` 必填（**不允许孤儿文档**）；只存元数据，正文在向量库 |
+
+**`Message` 的配套规则（构造期强制，别绕过去拼）**
+
+- `SYSTEM` / `USER`：正文不能为空白；带 `toolCalls` 或 `toolCallId` 直接抛。
+- `ASSISTANT`：正文可为空，但**正文与 `toolCalls` 不能同时为空**——模型不可能既没说话也没调工具。
+- `TOOL`：必须带 `toolCallId`；正文可为空（工具成功但无输出）。
+- 优先用工厂：`user()` / `system()` / `assistant(content, reasoning)` / `assistantCallingTools(calls, reasoning)` / `tool(callId, content)`；直接 `new` 只留给反序列化。
+
+**两处刻意的实现选择**
+
+- `AgentEvent` 用 **sealed + record** 而不是「一个类 + 类型枚举 + 一堆可空字段」：七种事件载荷完全不同，塞一个类里就只能靠字段可空表达「没有那个字段」，校验被推给每个读取方。sealed 让 `switch` 穷举编译期检查——新增事件时所有分发处不补齐就编译不过（`AgentEventTest` 里那个不带 `default` 的 switch 就是干这个的）。
+- `ToolCall` 的参数用 `LinkedHashMap` + `unmodifiableMap`，**不用 `Map.copyOf`**：JSON 参数允许 `null` 值（`Map.copyOf` 会 NPE），且键顺序影响回放时提示词的稳定性。
+
+### 5.6 `common/exception`（错误码与统一出口）
+
+| 类型 | 职责 |
+|---|---|
+| `ErrorCode` | 枚举：码名（**即对外契约**）+ `HttpStatus` + 面向用户的默认文案；`isServerSide()` 决定日志级别 |
+| `AgentException` | 携带 `ErrorCode` 的 `RuntimeException`；`detail` 覆盖默认文案，上游原文只能进 `cause` |
+| `GlobalExceptionHandler` | `@RestControllerAdvice`；所有异常 → RFC 9457 `ProblemDetail` |
+
+**错误响应（所有接口统一）**
+
+```json
+{ "status": 401, "detail": "用户名或密码错误", "code": "AUTH_INVALID_CREDENTIALS" }
+```
+
+校验失败额外带数组：`"errors": ["messages：不能为空"]`。
+
+**分工：别用错异常类型**
+
+- `IllegalArgumentException` / `IllegalStateException` = **编程错误**（空白用户名、明文当哈希、工具名非法、重名注册）→ 没有对应的对外码，落到兜底 500，属于「该改代码」；
+- `AgentException` = **可返回给客户端的业务错误**（登录失败、上下文超限、上游超时、工具白名单）→ 必须有码、有文案。
+
+**三条纪律**
+
+- **兜底不外泄**：`Exception` handler 只回固定文案「服务内部错误」，异常信息与堆栈只进日志。把 `ex.getMessage()` 写进响应，等于把 Redis 键、上游地址送上公网。
+- **404 / 405 / 415 不能被吞**：只写一个 `Exception` handler 会把框架的 `NoResourceFoundException` 变成 500，所以逐一显式处理。
+- **流式例外**：`/chat/stream` 响应头一旦发出就改不了状态码，中途错误走 SSE 的 `error` 事件（`{"code","message"}`），不走 `ProblemDetail`。
+
+**码表分组**：`AUTH_*`（含 `AUTH_ACCOUNT_LOCKED`）、请求形状（`VALIDATION_FAILED` / `INVALID_REQUEST_BODY` / `INVALID_REQUEST` / `PAYLOAD_TOO_LARGE` / `RESOURCE_NOT_FOUND` / `METHOD_NOT_ALLOWED` / `UNSUPPORTED_MEDIA_TYPE`）、`CHAT_*`、`LLM_*`、`TOOL_*`、`DOC_*` + `RAG_UNAVAILABLE`、`STORAGE_UNAVAILABLE` / `RATE_LIMITED` / `INTERNAL_ERROR`。
+
+新增码的两条规矩：**一码一文案**（文案重复，排查时分不清走了哪条路径）；**登录失败只有一个码**（不区分「用户不存在」与「密码错」，防账号枚举）。
+
 ---
 
 ## 6. 当前代码待修（P0）
@@ -268,7 +342,7 @@ src/main/resources/
 | 3 | `Api` | 0 方法，契约缺失；`DeepseekApiImpl` 注册了但无法被调用 | 先定契约再写实现 |
 | 4 | `ApiFactory` | `@Resource Map<String, Api>` 的键是 bean 名（`deepseekApiImpl`），不是 provider 名 | 用 `provider()` 建业务名索引 |
 | 5 | `AbstractApiImpl` | 空抽象类，未承载 `RestClient`，模板方法方法名不副实 | 公共逻辑下沉，子类只留 provider 差异 |
-| 6 | `application/login`、`domain/user` | 目录为空，登录链路零实现 | 按 §5.3 补齐 |
+| 6 | `application/login` | 目录为空，登录链路零实现（`domain/user` 已落地，端口可用了） | 按 §5.3 补齐 LoginService / TokenService / Seeder |
 | 7 | `application.yml` | 仍只有 `spring.application.name` | 按 §9 补全，并补 `-dev` / `-prod` 两个 profile |
 | 8 | `pom.xml` | 仍是 Java 17，无 Redis / MCP / JWT / BCrypt / validation / actuator 依赖 | 按 §9 补 |
 | 9 | 无 `config` | `RestClient`、`JsonMapper`、拦截器均未装配 | 先建 `LlmConfig`、`AuthConfig` |
@@ -282,10 +356,11 @@ src/main/resources/
 ### 7.1 认证与用户
 
 - **账号只能由配置预置或运维手工写入**，系统内没有注册入口。
+- **用户不分级**：没有 role 字段，也没有管理员特权接口；`admin` 与普通账号的唯一差别是密码谁设的。
 - 新增用户 = 在 `application-dev.yml` / `application-prod.yml` 的 `auth.bootstrap-users` 里加一条，然后重启。重启对已存在账号无副作用（`SETNX`）。
 - 登录失败计数存 Redis，连续 5 次锁 15 分钟，防爆破。
 - 所有业务接口经 `AuthInterceptor`，从 `UserContext` 取 `userId`；**禁止**从请求参数里读 userId。
-- 会话、知识库、RAG 分块全部按 `userId` 隔离，键前缀带用户 id。
+- 知识库文档、RAG 分块、登录失败计数按 `userId` 隔离，键前缀带用户 id；会话历史不落后端（见 §7.5）。
 
 ### 7.2 思维链
 
@@ -298,6 +373,7 @@ src/main/resources/
 
 - 传输：`stdio`（本地子进程）、`http`（远程）。
 - 启动时 `tools/list` → 包装成 `Tool` → 注册进 `ToolRegistry`。
+- **注册入口唯一**：都走 `ToolRegistry.register`；两个 server 撞名会在启动期抛异常，不静默覆盖。
 - 用 SDK 的 **sync** 客户端，保持全链路阻塞风格。
 - **安全底线**：工具白名单（未显式允许不注册）、单次调用超时 30s、返回体大小上限、每次调用写审计日志（含 `userId`）。
 
@@ -316,11 +392,26 @@ src/main/resources/
 
 本期不做语义切分、不做 rerank、不做混合检索。
 
+### 7.5 会话与上下文（客户端持有）
+
+**后端不存聊天历史。** 网页把会话列表与消息放进 `localStorage`，App 存本地文档（或 SQLite）；两边格式自定，后端不感知存储形态，也没有会话表、没有 `/sessions` 接口。
+
+| 项 | 约定 |
+|---|---|
+| 会话 id | **由客户端生成**，仅用于前端本地索引；后端不接收、不返回、不校验 |
+| 请求内容 | 每轮带 `messages[]`（`role` + `content`），数组顺序即上下文顺序，最后一条必须是 `user` |
+| system prompt | **服务端拼**：提示词模板 + RAG 召回片段。客户端传来的 `system` 消息一律忽略，**不允许**覆盖服务端提示词 |
+| `reasoning` | 不回灌（§7.2）。客户端即使保存了思考过程，下一轮也**不得**放进 `messages[]` |
+| 限额 | `chat.max-messages`（默认 40）、`chat.max-context-chars`（默认 100000）在 `ChatService` 入口校验，超限抛业务错误，不发给上游 |
+| 无记忆 | 两次请求之间没有任何服务端状态；想「记住上次」只能靠前端把历史带回来 |
+
+**取舍**：换来零服务端状态——不用建会话表、不用做迁移、用户清缓存即「删除全部记录」，隐私留在自己设备上；代价是换设备看不到旧对话、服务端无法搜索或审计对话内容、上下文可能被客户端篡改（服务端只校验形状与长度，不保证历史真实性）。
+
 ---
 
 ## 8. REST API 与 SSE
 
-统一前缀 `/api/v1`。错误响应遵循 RFC 9457 `ProblemDetail`。除 `/auth/login`、`/auth/refresh` 外，全部需要 `Authorization: Bearer <token>`。
+统一前缀 `/api/v1`。错误统一为 RFC 9457 `ProblemDetail`（形状与码表见 §5.6）。除 `/auth/login`、`/auth/refresh` 外，全部需要 `Authorization: Bearer <token>`。
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
@@ -328,11 +419,8 @@ src/main/resources/
 | POST | `/auth/refresh` | 否 | 用 refresh 换新 access |
 | POST | `/auth/logout` | 是 | 吊销 refresh token |
 | GET | `/auth/me` | 是 | 当前用户信息 |
-| POST | `/chat` | 是 | 同步对话 |
-| POST | `/chat/stream` | 是 | SSE 流式对话 |
-| GET | `/sessions` | 是 | 会话列表（仅本人） |
-| GET | `/sessions/{id}` | 是 | 会话详情 |
-| DELETE | `/sessions/{id}` | 是 | 删除会话 |
+| POST | `/chat` | 是 | 同步对话（请求体带完整 `messages[]`） |
+| POST | `/chat/stream` | 是 | SSE 流式对话（同上） |
 | GET | `/tools` | 是 | 工具清单（本地 + MCP） |
 | POST | `/knowledge/documents` | 是 | 上传文档（multipart/form-data） |
 | GET | `/knowledge/documents` | 是 | 文档列表（仅本人） |
@@ -340,6 +428,24 @@ src/main/resources/
 | GET | `/health` | 否 | 健康检查 |
 
 > **没有 `/auth/register`**。账号由启动时配置预置，见 §5.3。
+>
+> **没有 `/sessions`**。聊天历史由客户端保存（§7.5），后端不提供会话读写接口。
+
+**对话请求体**（`/chat`、`/chat/stream` 共用，`ChatRequest`）
+
+```json
+{
+  "messages": [
+    {"role": "user", "content": "解释一下快速排序"},
+    {"role": "assistant", "content": "快速排序的思路是……"},
+    {"role": "user", "content": "那它的平均复杂度呢？"}
+  ]
+}
+```
+
+- `messages` 非空，最后一条必须是 `user`；长度与字符数受 `chat.max-messages` / `chat.max-context-chars` 限制，超限返回业务错误而不是截断后照发（截断会悄悄改变用户意图）。
+- 服务端**不回传**会话 id，也不保存本轮问答；响应只有答案本身。
+- 想开新会话 = 前端自己换一个会话对象，请求里只带新的 `messages`。
 
 **SSE 事件**
 
@@ -374,6 +480,8 @@ src/main/resources/
 | `auth.max-login-attempts` | 5 | |
 | `auth.lock-duration` | 15m | |
 | `auth.bootstrap-users[]` | 空 | **仅 profile 中配置**，见下 |
+| `chat.max-messages` | 40 | 请求侧 `messages[]` 条数上限，超限拒绝 |
+| `chat.max-context-chars` | 100000 | 请求侧所有 `content` 合计字符上限 |
 | `llm.provider` | deepseek | 与 `Api.provider()` 对应 |
 | `llm.base-url` | — | |
 | `llm.api-key` | — | **只走环境变量 `LLM_API_KEY`** |
@@ -401,7 +509,7 @@ src/main/resources/
 
 `BootstrapUserSeeder` 对每条配置执行 `SETNX user:name:{username}`：成功则写入用户 Hash，失败则跳过并记 INFO 日志「已存在，跳过」。因此**改配置里的密码不会重置已有账号**——需要改密码时直接改 Redis 或删号后重启。
 
-**pom 需增减**：加 `validation`、`data-redis`、`actuator`、`configuration-processor`、`mcp:0.14.1`、`spring-security-crypto`、`java-jwt:4.4.0`、`poi-ooxml`（doc/docx 用）；`webmvc` 与 `webmvc-test` 保持不变；`java.version` 改 21。
+**pom 现状（M0 已补齐）**：已含 `validation`、`data-redis`、`actuator`、`configuration-processor`、`mcp:0.14.1`、`spring-security-crypto`、`java-jwt:4.4.0`、`poi-ooxml:5.4.1`（doc/docx 用）；`webmvc` 与 `webmvc-test` 未动；`java.version` = 21。
 
 ---
 
@@ -410,14 +518,14 @@ src/main/resources/
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | M0 ✅ | pom 改 Java 21 + 补依赖、基础档与 `-dev`/`-prod` profile、删 `static`/`templates`、`LlmConfig` 装配 RestClient、首次 commit | 已验收：`./mvnw test` 通过，启动后 `GET /health` 返回 `{"status":"UP"}` |
-| M1 | `domain/model` + `domain/user` + `domain/tool` + `SessionRepository` + `ErrorCode`/`AgentException` | 编译通过，字段定稿 |
+| M1 ✅ | `domain` 三包（`model` / `user` / `tool`）+ `common/exception`（`ErrorCode` / `AgentException` / `GlobalExceptionHandler`），均含单测 | 已验收：`./mvnw clean test` 全绿 |
 | M2 | 认证：`RedisUserStore`（含 SETNX）+ `BootstrapUserSeeder` + `LoginService` + `TokenService` + `AuthController` + `AuthInterceptor` | 启动预置账号可登录拿 token，带 token 访问受保护接口通过、无 token 被拒 |
-| M3 | 定 `Api` 契约 → `AbstractApiImpl` 通用逻辑 → `DeepseekApiImpl` 非流式 → `ChatService` → `POST /chat` | 带 token 的 curl 能拿到回答 |
+| M3 | 定 `Api` 契约 → `AbstractApiImpl` 通用逻辑 → `DeepseekApiImpl` 非流式 → `ChatService`（含 `messages[]` 校验）→ `POST /chat` | 带 token 的 curl 带历史消息能拿到回答；超限请求被拒 |
 | M4 | SSE 端点 + 虚拟线程 + `reasoning`/`content` 分流 | 思考流与答案流分离可见 |
-| M5 | `ReActLoop` + 本地 `Tool` | 模型能自主调一个本地工具 |
+| M5 | `ReActLoop` + 首个本地 `Tool`（注册进 `ToolRegistry`） | 模型能自主调一个本地工具 |
 | M6 | MCP provider/invoker + 白名单 + 审计 | 接入 filesystem server 成功调用 |
 | M7 | `TextParserImpl` + `ParserFactory.get` + `IngestionService` + `RetrievalService` + `Citation` | 上传 md 后回答能引用原文 |
-| M8 | Redis 会话持久化、滑动窗口、限流 | 多轮上下文正确，会话按用户隔离 |
+| M8 | 限流（按 userId）+ 上下文限额调优（**无服务端会话持久化**，历史由客户端持有） | 超频请求被拒；同一用户连续请求之间无残留状态 |
 
 ---
 
@@ -436,3 +544,5 @@ src/main/resources/
 | 9 | `Parser` 端口签名含 `MultipartFile`，与 Spring MVC 绑定，无法脱离 MVC 复用——当前可接受 |
 | 10 | 包名 `com.agent.agent` 有 stutter；`adapter.api.Api` 存在包/类同名，`import` 时注意 |
 | 11 | `.gitignore` 第 1 行忽略了 `HELP.md`，建议移除 |
+| 12 | **上下文由客户端提供**：`messages[]` 可被伪造、裁剪或注入，服务端只校验形状与长度，无法保证历史真实性。别把「后端校验过 messages」误解成「历史可信」 |
+| 13 | **没有服务端历史**：换设备、清浏览器缓存即丢对话；服务端无法搜索、导出或用对话内容做审计。这是有意的取舍（§7.5），不是待修 bug |

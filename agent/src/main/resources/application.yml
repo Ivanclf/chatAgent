@@ -42,6 +42,12 @@ auth:
   lock-duration: 15m
   bootstrap-users: []        # 只在 profile 里配置，见 application-*.example.yml
 
+# 会话历史由客户端（网页 localStorage / App 本地文档）保存，后端无状态；
+# 这两个上限是服务端唯一的护栏：客户端传多少历史都由它兜住，超限直接拒绝。
+chat:
+  max-messages: 40           # messages[] 条数上限
+  max-context-chars: 100000  # 所有 content 合计字符上限
+
 llm:
   provider: deepseek         # 对应 Api.provider()，工厂按业务名索引
   base-url: ${LLM_BASE_URL:https://api.deepseek.com}

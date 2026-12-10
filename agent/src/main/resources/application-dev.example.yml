@@ -8,9 +8,8 @@ logging:
 auth:
   bootstrap-users:
     # 启动时以 SETNX 写入：已存在的用户名跳过，不会重置密码
+    # 用户不分级：没有 role 字段，所有账号权限相同、数据各自隔离
     - username: admin
       password: change-me
-      role: ADMIN
     - username: alice
       password: change-me
-      role: USER
