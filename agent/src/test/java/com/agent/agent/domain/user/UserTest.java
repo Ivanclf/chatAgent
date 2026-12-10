@@ -77,4 +77,12 @@ class UserTest {
         assertThat(user.username()).isEqualTo("alice");
         assertThat(user.createdAt()).isEqualTo(createdAt);
     }
+
+    @Test
+    void neverExposesPasswordHashInToString() {
+        // 一行 log.debug("user={}", user) 就足以把哈希写进日志，record 的默认 toString 是坑
+        String text = User.create("alice", HASH).toString();
+
+        assertThat(text).doesNotContain(HASH).contains("alice", "***");
+    }
 }

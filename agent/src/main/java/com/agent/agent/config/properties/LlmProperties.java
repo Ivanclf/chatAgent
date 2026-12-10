@@ -36,6 +36,23 @@ public record LlmProperties(
     }
 
     /**
+     * record 默认的 {@code toString()} 会把 {@code apiKey} 原样打出来
+     * （Spring 绑定失败时也会把对象拼进异常信息）。这里显式打码。
+     */
+    @Override
+    public String toString() {
+        return "LlmProperties[provider=" + provider
+                + ", baseUrl=" + baseUrl
+                + ", apiKey=" + (isBlank(apiKey) ? "<未配置>" : "***")
+                + ", model=" + model
+                + ", embeddingModel=" + embeddingModel
+                + ", embeddingDim=" + embeddingDim
+                + ", timeout=" + timeout
+                + ", streamReadTimeout=" + streamReadTimeout
+                + ", thinking=" + thinking + "]";
+    }
+
+    /**
      * @param enabled         请求侧是否带思维链开关
      * @param reasoningEffort low / medium / high
      */

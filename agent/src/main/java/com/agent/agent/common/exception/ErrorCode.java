@@ -48,6 +48,9 @@ public enum ErrorCode {
 
     UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "不支持的 Content-Type"),
 
+    /** Accept 协商失败：客户端只要 XML，而服务端只能给出 JSON。 */
+    NOT_ACCEPTABLE(HttpStatus.NOT_ACCEPTABLE, "无法以客户端接受的格式返回响应"),
+
     // ---------- 对话 ----------
 
     /** {@code messages[]} 结构不合法：为空、最后一条不是 user、缺 role/content。 */

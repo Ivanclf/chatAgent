@@ -38,6 +38,15 @@ public record User(
         return new User(UUID.randomUUID().toString(), username, passwordHash, Instant.now());
     }
 
+    /**
+     * record 默认的 {@code toString()} 会把 {@code passwordHash} 原样打出来。
+     * 只要有 {@code log.debug("user={}", user)} 这样的语句，哈希就进日志了——这里显式盖掉。
+     */
+    @Override
+    public String toString() {
+        return "User[id=" + id + ", username=" + username + ", passwordHash=***, createdAt=" + createdAt + "]";
+    }
+
     private static String requireText(String value, String field) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(field + " 不能为空");
