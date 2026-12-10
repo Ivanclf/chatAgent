@@ -2,8 +2,8 @@
 
 > 聊天 Agent 后端平台 · vibe coding 参考
 >
-> 状态：**M3 已完成并提交，M4 已完成（代码未提交）**。`domain` 三层、`common/exception`、认证链路（`application/login`、`adapter/controller`、`adapter/data`、`common/security`、CORS）与对话链路（`application/chat`、`adapter/api`、`POST /chat`、`POST /chat/stream`）全部落地，均有单测。M4 之后又补了**服务端 system prompt**（`prompts/system.md` 模板 + 可配置覆盖）、**SSE 心跳**（注释帧）与 **`llm.thinking.*` 请求接线**。仍未实现：`Parser` 族与工厂（返回假值，业务逻辑为零）、`adapter/mcp`；M5+ 未开始。
-> 进度：**M0 / M1 / M2 / M3 / M4 已完成**。commit 对应：M0 = `4cd28c8`、`d6b5c6f`；M1 = `19cf76c`、`419c5a1`；M2 = `d977c6c`；M3 = `15d2cbf`；**M4 改动仍在工作区，尚未提交**。
+> 状态：**M4 已完成并提交；M5 已完成（代码未提交）**。`domain` 三层、`common/exception`、认证链路（`application/login`、`adapter/controller`、`adapter/data`、`common/security`、CORS）与对话链路（`application/chat`、`adapter/api`、`POST /chat`、`POST /chat/stream`）全部落地，均有单测。M4 之后又补了**服务端 system prompt**（`prompts/system.md` 模板 + 可配置覆盖）、**SSE 心跳**（注释帧）与 **`llm.thinking.*` 请求接线**。M5 全链路已通：`ToolRegistry`、`GET /tools`、`run_command`、`ToolExecutor`、`ReActLoop`，以及模型侧的 `tools` / `tool_calls` 协议。仍未实现：`Parser` 族与工厂（返回假值，业务逻辑为零）、`adapter/mcp`；M6+ 未开始。
+> 进度：**M0 / M1 / M2 / M3 / M4 / M5 已完成**。commit 对应：M0 = `4cd28c8`、`d6b5c6f`；M1 = `19cf76c`、`419c5a1`；M2 = `d977c6c`；M3 = `15d2cbf`；M4 = `5d237b8`；**M5 未提交**。
 > 本文档只描述**做什么、放哪里、按什么规则写**。
 
 ---
@@ -90,6 +90,7 @@ src/main/java/com/agent/agent/
 ├── config/                                      ✓（LLM + 认证 + CORS + 流式执行器）
 │   ├── LlmConfig.java                           ✓ llmRestClient（JdkClientHttpRequestFactory）/ llmStreamRestClient（SimpleClientHttpRequestFactory，读超时=空闲超时）；JsonMapper 用 Boot 自动装配，不自己 new
 │   ├── StreamConfig.java                        ✓ chatStreamExecutor：一连接一虚拟线程
+│   ├── ToolConfig.java                          ✓（M5）ToolRegistry Bean + 按开关注册本地工具
 │   ├── RedisConfig.java                         ✗ 连接工厂 + 启动建向量索引
 │   ├── McpClientConfig.java                     ✗ 装配 MCP sync client
 │   ├── AuthConfig.java                          ✓ 拦截器注册 + 免鉴权路径白名单
@@ -99,6 +100,7 @@ src/main/java/com/agent/agent/
 │       ├── ChatProperties.java                  ✓ chat.*（条数 / 字符上限）
 │       ├── SseProperties.java                   ✓ chat.stream.heartbeat（SSE 心跳间隔）
 │       ├── PromptProperties.java                ✓ prompt.system / prompt.file（服务端提示词来源）
+│       ├── ToolProperties.java                  ✓（M5）tool.*（轮次 / 超时 / 输出上限 / shell 白名单）
 │       ├── RagProperties.java                   ✗ rag.*
 │       ├── McpProperties.java                   ✗ mcp.*
 │       ├── AuthProperties.java                  ✓ auth.*（预置账号、锁定策略）
@@ -110,7 +112,7 @@ src/main/java/com/agent/agent/
 │   │   ├── AuthController.java                  ✓ 登录 / 刷新 / 登出 / me（**无注册**）
 │   │   ├── ChatController.java                  ✓ POST /chat（同步）+ POST /chat/stream（SSE）
 │   │   ├── SseStreamBridge.java                 ✓ AgentEvent → SSE 帧；finished / aborted 两个状态
-│   │   ├── ToolController.java                  ✗ 工具清单
+│   │   ├── ToolController.java                  ✓ GET /tools 工具清单（M5）
 │   │   ├── KnowledgeController.java             ✗ 知识库上传/删除
 │   │   └── dto/                                 ✓
 │   │       ├── LoginRequest.java                ✓ username / password（@NotBlank）
@@ -118,6 +120,7 @@ src/main/java/com/agent/agent/
 │   │       ├── CurrentUserResponse.java         ✓ id / username / createdAt（不含密码哈希）
 │   │       ├── ChatRequest.java                 ✓ messages[].role / content，@Valid 校验
 │   │       ├── ChatResponse.java                ✓ content / reasoning / finishReason
+│   │       ├── ToolInfoResponse.java            ✓ name / description / parameters（schema 已解析成对象）
 │   │       └── AgentEventDto.java               ✗ 不再需要：SSE 数据直接用 Map 由 SseEmitter 序列化
 │   │
 │   ├── api/                                     ✓ 手搓 LLM 调用
@@ -125,7 +128,7 @@ src/main/java/com/agent/agent/
 │   │   ├── ApiFactory.java                      ✓ 按 provider() 索引 + LlmClient 路由 + 启动校验
 │   │   └── impl/
 │   │       ├── AbstractApiImpl.java             ✓ 配置校验 / HTTP / 错误码转译 / SSE 流读取（UTF-8、只认 data:、[DONE] 终止）
-│   │       └── DeepseekApiImpl.java             ✓ 非流式：reasoning_content + usage；流式：reasoning / content 分流
+│   │       └── DeepseekApiImpl.java             ✓ reasoning / content 分流；tools、tool_calls（流式按 index 聚合）
 │   │
 │   ├── parser/                                  ✓ 外部文本文件解析
 │   │   ├── Parser.java                          ✓ 3 方法：canParse(MultipartFile)/canParse(String)/parse(MultipartFile)
@@ -133,6 +136,12 @@ src/main/java/com/agent/agent/
 │   │   └── impl/
 │   │       ├── AbstractParserImpl.java          ✓ **返回假值，需改抛异常**
 │   │       └── DocParserImpl.java               ✓ @Service，继承假值
+│   │
+│   ├── tool/                                    ✓（M5）本地工具
+│   │   └── shell/
+│   │       ├── InvalidCommandException.java     ✓ 命令不合法（模型写错命令，翻成 isError 结果）
+│   │       ├── CommandLine.java                 ✓ 切参 + 拒绝 shell 元字符
+│   │       └── ShellTool.java                   ✓ run_command：ProcessBuilder、合并输出、超时杀进程树
 │   │
 │   ├── data/                                    ✓
 │   │   ├── RedisUserStore.java                  ✓ 用户读写（实现 UserRepository），含 SETNX 建号 + 失败回滚
@@ -158,8 +167,9 @@ src/main/java/com/agent/agent/
 │   │   ├── ChatResult.java                      ✓ 输出：message + usage + finishReason
 │   │   ├── SystemPromptProvider.java            ✓ prompt.system 优先，否则读 prompts/system.md；都没有就不发 system
 │   │   └── StreamAbortedException.java          ✓ 下游已断开，读循环必须停
-│   ├── react/
-│   │   └── ReActLoop.java                       ✗ 思考 → 工具 → 观察
+│   ├── react/                                   ✓（M5）★ 推理循环
+│   │   ├── ReActLoop.java                       ✓ 思考 → 工具 → 观察，轮次上限；done 只发一次
+│   │   ├── ToolExecutor.java                    ✓ 工具名白名单 / 超时（含宽限）/ 截断 / 审计日志
 │   └── rag/
 │       ├── IngestionService.java                ✗ 解析 → 切分 → 向量化 → 入库
 │       └── RetrievalService.java                ✗ KNN 召回 → 拼提示词
@@ -195,7 +205,7 @@ src/main/resources/
 ├── application-dev.yml                          ✓ 开发档：预置账号、调试日志（**被 .gitignore 忽略**，模板见 `application-dev.example.yml`）
 ├── application-prod.yml                         ✓ 生产档：密码走环境变量 `${ALICE_PASSWORD}`（同上，仅留 example）
 ├── redis/login-attempt.lua                      ✓ 登录失败计数脚本（INCR + EXPIRE 原子执行）
-├── prompts/                                     ✓ system.md（示例模板已落地）；react.md 待 M5 建
+├── prompts/                                     ✓ system.md（示例模板；M5 的工具使用说明也写这里）
 
 根目录
 ├── AGENT.md                                     ✓ 本文
@@ -226,7 +236,7 @@ src/main/resources/
 |---|---|---|
 | `Api` | ✓ 3 方法 | `provider()` + `chat(ChatCommand)` + `chatStream(ChatCommand, Consumer<AgentEvent>)`。`ChatCommand` / `ChatResult` / `AgentEvent` 是 `application/chat`、`domain/model` 的类型 |
 | `AbstractApiImpl` | ✓ 公共逻辑 | 持有两个 `RestClient`（非流式 / 流式，按名注入）、`JsonMapper`、`LlmProperties.Provider`；构造期校验 `api-key` 非空；承载通用 HTTP / JSON / 错误码转译 / SSE 流读取（`streamJson`） |
-| `DeepseekApiImpl` | ✓ 非流式 + 流式 | `@ConditionalOnProperty(prefix = "llm.providers.deepseek", name = "enabled", havingValue = "true")`；`provider()` 返回 `deepseek`；非流式处理 `reasoning_content` + usage，流式把 `delta.reasoning_content` / `delta.content` 分开发；默认 model / base-url |
+| `DeepseekApiImpl` | ✓ 非流式 + 流式 | `@ConditionalOnProperty(prefix = "llm.providers.deepseek", name = "enabled", havingValue = "true")`；`provider()` 返回 `deepseek`；非流式处理 `reasoning_content` + usage，流式把 `delta.reasoning_content` / `delta.content` 分开发；请求按 `ChatCommand.tools()` 带 `tools`，非流式读 `message.tool_calls`，流式按 `index` 聚合 `delta.tool_calls`；默认 model / base-url |
 | `ApiFactory` | ✓ 索引 + 路由 | 构造期按 `provider()` 建索引并校验 `llm.provider` 已加载；实现 `LlmClient`（`chat` 与 `chatStream` 都转发给当前厂商）；`get(String)` 未命中抛 `LLM_PROVIDER_UNSUPPORTED` |
 
 **多厂商开关（§9）**：`llm.providers.<vendor>.enabled` 决定实现类是否加载（`@ConditionalOnProperty`），`llm.provider` 指定实际调用哪一家；配置的厂商未启用、或启用厂商的 `api-key` 为空，都在启动期失败。
@@ -241,6 +251,7 @@ src/main/resources/
   流会在第 5 秒被掐断，且异常表现为 `ResourceAccessException: I/O error ... closed`，不是超时类型。
   HttpURLConnection 的 `setReadTimeout` 才是**空闲超时**（两次读到数据之间），配 5s 时同一条 15s 流可完整跑完。
 - 只处理 `data:` 行，遇 `data: [DONE]` 终止。
+- 工具调用分片按 `index` 聚合（首片带 `id` / `name`，后续只追加 `arguments` 字符串片段），拼完才发 `ToolCallRequested`；**有 tool_calls 的轮次不发 `done`**，由 `ReActLoop` 在最后一轮发。
 - 客户端断连时读循环要立刻停：`SseEmitter.send` 抛 `IOException`（含 `AsyncRequestNotUsableException`）
   → `SseStreamBridge` 转 `StreamAbortedException` → 适配器关上游连接并上抛。
 - 容器侧的断连异常（`AsyncRequestNotUsableException`）由 `GlobalExceptionHandler` 单独吞掉：
@@ -312,6 +323,10 @@ src/main/resources/
 - 超时、返回体大小上限、白名单、审计日志**不在 `Tool` 里**，全部归调用方（§7.3）。策略放工具实现里，就得每个工具重写一遍，且容易漏。
 
 > 工具名同时是注册键与模型看到的 function name，按 `[A-Za-z0-9_-]{1,64}` 校验（与 OpenAI function calling 一致）：空格 / 中文 / 超长在启动期拦下，不留到上游报 400。
+
+**M5 的调用链（已落地）**：`ToolRegistry`（注册）→ `ToolExecutor`（查表 / 工具名白名单 / 超时 / 输出截断 / 审计）→ `Tool.invoke`。`Tool` 只负责「怎么执行」，策略不放进去；本地工具与 M6 的 MCP 工具共用 `ToolExecutor` 这一套。
+
+唯一例外是**终端工具的命令级白名单**：`run_command` 的参数是 argv，只有它自己懂「这条命令能不能跑」，所以 `allowed-commands` 留在 `ShellTool` 里；工具名白名单、超时、输出上限、审计仍在调用方。两者别混成一层。
 
 ### 5.5 `domain/model` 族（对话与知识库模型）
 
@@ -389,6 +404,8 @@ src/main/resources/
 
 > 现状：已接线。适配器把开关落成 OpenAI 兼容请求体的 `reasoning_effort`：`enabled=true` 发配置的强度（`medium` 由 DeepSeek 映射为 high），`enabled=false` 发 `none` **显式关闭**——不省略参数，否则会回到上游默认的「开启思考」。强度在 `LlmProperties.Thinking` 构造期校验，写错在启动期失败，不会拖到第一次对话才被上游报 400。
 
+> **thinking 模式下工具调用是例外**：普通回答的 `reasoning` 仍然不回灌；但回灌**带 `tool_calls` 的 assistant 消息**时必须把 `reasoning_content` 原样带上，否则 DeepSeek 直接 400（实测 2026-12-10：`The reasoning_content in the thinking mode must be passed back to the API`）。`DeepseekApiImpl.toWireMessages` 只为这类消息补 `reasoning_content`；流式路径由 `ReActLoop` 累积 reasoning 增量后再回灌。对外的事件契约不变（思考与答案仍是不同事件）。
+
 ### 7.3 MCP
 
 - 传输：`stdio`（本地子进程）、`http`（远程）。
@@ -431,6 +448,53 @@ src/main/resources/
 
 **取舍**：换来零服务端状态——不用建会话表、不用做迁移、用户清缓存即「删除全部记录」，隐私留在自己设备上；代价是换设备看不到旧对话、服务端无法搜索或审计对话内容、上下文可能被客户端篡改（服务端只校验形状与长度，不保证历史真实性）。
 
+### 7.6 本地终端工具（M5，流程已定）
+
+M5 只做一条最小闭环：**模型能自己调一条终端命令、看到输出、再决定下一步**。工具名 `run_command`；它不是通用 shell 沙箱，也不做远程执行。
+
+**运行流程（一次请求内；同步与流式共用一套）**
+
+```
+prepare（校验 + system prompt，不变）
+  │
+  └─ ReActLoop.run
+       round = 0
+       while true:
+         if round++ >= tool.max-rounds → TOOL_LOOP_EXCEEDED
+         result = LlmClient.chat | chatStream(messages, tools = registry.list())
+         ├ 没有 tool_calls → 发 done，返回 result
+         └ 有 tool_calls：
+              messages += assistant(tool_calls)          // 正文可为空
+              for call in tool_calls（顺序执行）:
+                  emit tool_call
+                  toolResult = ToolExecutor.invoke(call) // 白名单 → 超时 → 截断 → 审计
+                  emit tool_result
+                  messages += tool(call.id, toolResult)
+              continue
+```
+
+**三条不变量**
+
+- **`done` 只发一次**，在最后一轮。有 `tool_calls` 的轮次由 `ReActLoop` 收尾，适配器不发 `done`——否则客户端会在工具还没跑完时收到「结束」。
+- **工具上下文不出服务端**：`assistant.tool_calls` / `role=tool` 只存在于这一轮循环；客户端上传的历史仍只收 `user` / `assistant`（M3 的校验不改），响应体也不回传工具消息。
+- **`reasoning` 每轮推给前端；普通回答不回灌，带 `tool_calls` 的 assistant 消息例外**（§7.2）。
+
+**终端工具的硬约束（实现时不能绕）**
+
+| 约束 | 做法 |
+|---|---|
+| 默认关闭 | `tool.shell.enabled=false`。关闭 = 不注册 = 模型在 `tools` 里根本看不到 |
+| 命令白名单 | `tool.shell.allowed-commands` 比的是 **argv[0]**，不是整行；空列表 = **启动失败**（开了工具却忘了配白名单，服务不该起来）。只放参数可控的具体命令，**别放解释器 / `env`**（见 §11 风险 23） |
+| 不经过 shell | 自己按空白切参数（支持双引号），出现管道、重定向、`;`、`&`、`$`、反引号、通配符、括号、换行等元字符直接拒绝，返回 `isError=true` |
+| 固定目录 | `tool.shell.work-dir`，启动期校验存在；模型不能指定 cwd |
+| 硬超时 | `tool.call-timeout` 到点 `destroyForcibly`，并杀 `ProcessHandle.descendants()`（`mvn` / `git` 会派生孙进程，只杀父进程会留孤儿） |
+| 输出上限 | 合并 stdout/stderr，超 `tool.max-output-chars` 截断并标注；不把整份构建日志灌进上下文 |
+| 审计 | 每次调用记一条 INFO：`userId`、工具名、命令、退出码、耗时；命令串截断，避免日志爆掉 |
+
+**为什么不给模型一个完整 shell**：M7 会把文档内容喂给模型，提示词注入就可能变成任意命令执行。白名单 + 无元字符把「模型乱来」限制在几条命令里；需要更多能力就显式加白名单，而不是把闸门拆了。风险见 §11。
+
+> 现状：**M5 已完成（2026-12-10）**。`GET /api/v1/tools` 可用；`run_command` 有白名单、元字符拒绝、固定工作目录、超时杀进程树、输出截断；`ToolExecutor` 负责超时/截断/审计；`ReActLoop` 接进同步与流式对话；`DeepseekApiImpl` 会发 `tools`、解析 `tool_calls`、按 `index` 聚合流式分片。已用真实 DeepSeek key 冒烟：模型自主发起 `run_command` → 工具执行 → 结果回灌 → 最终回答（流式按 `tool_call` → `tool_result` → `content` → `done` 顺序）。默认仍关闭（`tool.shell.enabled=false`）。
+
 ---
 
 ## 8. REST API 与 SSE
@@ -447,7 +511,7 @@ src/main/resources/
 | GET | `/auth/me` | 是 | 当前用户信息 |
 | POST | `/chat` | 是 | 同步对话（请求体带完整 `messages[]`） |
 | POST | `/chat/stream` | 是 | SSE 流式对话（同上）。**已实现** |
-| GET | `/tools` | 是 | 工具清单（本地 + MCP）。**M5 / M6，未实现** |
+| GET | `/tools` | 是 | 工具清单（本地 + MCP）。**M5 已实现本地工具；M6 追加 MCP** |
 | POST | `/knowledge/documents` | 是 | 上传文档（multipart/form-data）。**M7，未实现** |
 | GET | `/knowledge/documents` | 是 | 文档列表（仅本人）。**M7，未实现** |
 | DELETE | `/knowledge/documents/{id}` | 是 | 删除文档及向量。**M7，未实现** |
@@ -457,7 +521,7 @@ src/main/resources/
 >
 > **没有 `/sessions`**。聊天历史由客户端保存（§7.5），后端不提供会话读写接口。
 >
-> **当前状态（M4）**：`POST /chat` 与 `POST /chat/stream` 都已实现。上表标了 M5 / M6 / M7 的 4 条路径**尚未实现**，现在调用统一返回 404 `RESOURCE_NOT_FOUND`。
+> **当前状态（M5）**：`POST /chat`、`POST /chat/stream`、`GET /tools` 都已实现。上表标了 M7 的 3 条知识库路径**尚未实现**，现在调用统一返回 404 `RESOURCE_NOT_FOUND`。
 
 **对话请求体**（`/chat`、`/chat/stream` 共用，`ChatRequest`）
 
@@ -487,7 +551,9 @@ src/main/resources/
 | `done` | `{"finishReason"}` | 必发 |
 | `error` | `{"code","message"}` | 与 `done` 互斥 |
 
-> M4 只发出 `reasoning` / `content` / `done` / `error`；`tool_call` / `tool_result` / `citation` 的映射已经在 `SseStreamBridge` 里写好（M5 / M6 / M7 直接复用），但当前没有任何代码会产生它们。
+> M5 起会真实产生 `tool_call` / `tool_result`（由 `ReActLoop` 驱动）；`citation` 的映射已经在 `SseStreamBridge` 里写好，等 M7 产生。
+>
+> **对话里的工具是服务端决定的**：客户端既不能指定工具，也传不了 `tool` 消息（`ChatService` 直接 400）；能调什么由 `ToolRegistry` 与 `tool.allowed-tools` 决定。
 >
 > **心跳**：`chat.stream.heartbeat`（默认 15s）会定时发一条 SSE 注释帧 `:ping`，防止反向代理把「模型思考期间长时间无数据」的连接判成空闲。注释行按 SSE 规范必须被客户端忽略，不属于上表的事件。
 
@@ -537,8 +603,17 @@ src/main/resources/
 | `mcp.servers[].transport` | — | stdio / http |
 | `mcp.tool-timeout` | 30s | |
 | `mcp.allowed-tools` | 空 | 空=全部允许，生产建议白名单 |
+| `tool.allowed-tools` | 空 | 允许模型调用的工具名；空 = 只受注册结果约束（M5 只有 `run_command`） |
+| `tool.max-rounds` | 5 | 一次请求里「模型 → 工具」的最大轮次，超过即失败 |
+| `tool.call-timeout` | 15s | 单次工具调用上限：执行器中断线程 + 工具内杀进程共用同一个值 |
+| `tool.max-output-chars` | 8000 | 工具输出截断长度（超出部分丢弃并标注） |
+| `tool.shell.enabled` | false | 注册 `run_command` 的开关；关闭时模型看不到它 |
+| `tool.shell.allowed-commands` | 空 | 允许执行的命令（比 argv[0]）；空 = 全部拒绝 |
+| `tool.shell.work-dir` | `${user.dir}` | 命令工作目录，启动期校验存在且是目录 |
+| `tool.shell.charset` | UTF-8 | 读子进程输出的编码；Windows 控制台常是 GBK，乱码时改这里 |
+| `tool.shell.max-command-chars` | 2000 | 单条命令长度上限（也用于审计日志截断） |
 
-> 现状：`llm.thinking.*` 已绑定并接入请求体（见 §7.2）。`rag.*`、`mcp.*` 两组键已经写进 `application.yml`，但**还没有任何类绑定或使用它们**（`RagProperties` / `McpProperties` 尚未创建）；现在改这两组配置不会产生任何行为。`llm.embedding-model` / `embedding-dim` 已绑定进 `LlmProperties`，同样等 M7 才用到。
+> 现状：`llm.thinking.*` 已绑定并接入请求体（见 §7.2）；`tool.*` 已由 `ToolProperties` 绑定并生效（§7.6）。`rag.*`、`mcp.*` 两组键虽然写进了 `application.yml`，但**还没有任何类绑定或使用它们**（`RagProperties` / `McpProperties` 尚未创建）；现在改这两组配置不会产生任何行为。`llm.embedding-model` / `embedding-dim` 已绑定进 `LlmProperties`，同样等 M7 才用到。
 
 **多厂商**：新增一家 = 在 `llm.providers` 加一段 + 一个 `XxxApiImpl`（`@ConditionalOnProperty` 用同一前缀），`ApiFactory` 与 Controller 不用改。`llm.providers.<vendor>.enabled=false` 时该实现类不会进容器；`llm.provider` 指向未启用的厂商、或启用厂商的 `api-key` 为空，都在启动期抛异常。
 
@@ -566,12 +641,31 @@ src/main/resources/
 | M2 ✅ | 认证：`RedisUserStore`（含 SETNX）+ `BootstrapUserSeeder` + `LoginService` + `TokenService` + `AuthController` + `AuthInterceptor` + CORS | 已验收：启动预置账号可登录拿 token，带 token 访问受保护接口通过、无 token 被拒；`OPTIONS` 预检 200；`./mvnw test -Dredis.it=true` 全绿 |
 | M3 ✅ | 定 `Api` 契约 → `AbstractApiImpl` 通用逻辑 → `DeepseekApiImpl` 非流式 → `ChatService`（含 `messages[]` 校验）→ `POST /chat`；多厂商配置开关（§9） | 已验收：预置账号登录拿 token；带历史消息的 `POST /chat` 返回答案与思维链；无 token 401；空 messages / 末尾非 user / 超条数 / 超字符 400；上游 5xx 502。已用真实 DeepSeek key 冒烟（`deepseek-chat` / `deepseek-reasoner`），边界错误用假上游覆盖。2026-12-10 复核：`./mvnw test` 229 项全绿（10 项 Redis 集成测试跳过），并用本地假上游端到端复现上述全部验收项 |
 | M4 ✅ | SSE 端点 + 虚拟线程 + `reasoning`/`content` 分流 | 已验收（2026-12-10，本地假上游 + 真实 HTTP）：`curl -N` 按序收到 `reasoning` → `content` → `done`，中文无乱码；无 token 401、空 messages 400（都在建连前，不进 SSE）；上游 500 → 200 + `error`/`LLM_UPSTREAM_ERROR`；上游静默超过 `stream-read-timeout=5s` → `error`/`LLM_TIMEOUT`；持续吐字 15s 的慢流不被 5s 配置掐断（证明读超时是空闲而非总时限）；`curl --max-time 2` 中断后日志只有一条「客户端已断开」，无二次异常。补充验收：心跳配 2s 时，15s 慢流收到 7 条 `:ping` 注释帧且 `done` 之后不再发；system prompt 生效后上游收到的角色序列为 `["system","user"]`（同步与流式一致） |
-| M5 | `ReActLoop` + 首个本地 `Tool`（注册进 `ToolRegistry`） | 模型能自主调一个本地工具 |
+| M5 ✅ | `ReActLoop` + 首个本地 `Tool`（`run_command`，注册进 `ToolRegistry`）+ 模型侧 `tools` / `tool_calls` 接线 | 已验收（2026-12-10）：真实 DeepSeek key 下模型自主发起 `run_command`，SSE 按 `tool_call` → `tool_result` → `content` → `done` 输出，最终回答基于工具结果；关掉开关时 `tools` 为空；白名单、元字符、超时、轮次超限都有确定行为；`./mvnw test` 337 项全绿（10 项 Redis 集成测试跳过）。真实冒烟还发现并修掉了 thinking 模式要求回传 `reasoning_content` 的 400。**同日复核**：补 4 项对抗性测试，修掉「流式正文未随 assistant 回放」「工具失败后 `tool_call` 悬空」「ShellTool 输出被执行器二次截断」三处问题，并再次用真实 key 冒烟；全量 341 项全绿 |
 | M6 | MCP provider/invoker + 白名单 + 审计 | 接入 filesystem server 成功调用 |
 | M7 | `TextParserImpl` + `ParserFactory.get` + `IngestionService` + `RetrievalService` + `Citation` | 上传 md 后回答能引用原文 |
 | M8 | 限流（按 userId）+ 上下文限额调优（**无服务端会话持久化**，历史由客户端持有） | 超频请求被拒；同一用户连续请求之间无残留状态 |
 
-> **提交状态**：M0 = `4cd28c8`、`d6b5c6f`；M1 = `19cf76c`、`419c5a1`；M2 = `d977c6c`；M3 = `15d2cbf`；**M4 改动仍在工作区，尚未提交**。
+**M5 执行流程（2026-12-10 定，按顺序做，每步可独立验证；1–6 已完成）**
+
+1. ✅ **装配（2026-12-10 完成）**：`ToolConfig` 声明 `ToolRegistry` Bean；`ToolProperties` 绑定 `tool.*`（`ShellTool` 构造期校验 `work-dir` 存在、白名单非空）；`GET /tools` 返回已注册工具的名字 / 描述 / 参数 schema（schema 解析成对象返回）。
+2. ✅ **终端工具（2026-12-10 完成）**：`CommandLine`（切参 + 元字符拒绝）+ `ShellTool`（`ProcessBuilder`、合并输出、超时/interrupt 杀进程树、退出码非零按 `isError=true` 正常返回）。38 项新单测覆盖（含真实 JDK 进程与装配语义）。
+3. ✅ **调用方护栏（2026-12-10 完成）**：`ToolExecutor`（查表 → 工具名白名单 → 超时 → 截断 → 审计日志）。工具跑完报错返回 `isError=true`，让模型自己改命令；只有「压根没跑成」（工具线程不响应中断、工具抛异常）才抛 `TOOL_TIMEOUT` / `TOOL_CALL_FAILED`。超时是两段式：工具先按 `call-timeout` 收尾，执行器再多等 2s 宽限。
+   - 前置修正已完成：`ChatController` 在建连线程取 `userId`，pump 虚拟线程里 `UserContext.set/clear`。
+4. ✅ **循环（2026-12-10 完成）**：`ReActLoop`（轮次上限、收集 `tool_calls`、追加 assistant/tool 消息、`done` 只发一次），接进 `ChatService.chat` 与 `ChatService.stream`。流式超限时先给悬空的 `tool_call` 补一条错误 `tool_result`，再抛 `TOOL_LOOP_EXCEEDED`。
+5. ✅ **模型侧接线（2026-12-10 完成）**：`DeepseekApiImpl` 发 `tools`、非流式读 `message.tool_calls`、流式按 `index` 聚合 `delta.tool_calls`；`toWireMessages` 支持 `assistant.tool_calls`（含 thinking 模式必需的 `reasoning_content`）与 `role=tool`。
+6. ✅ **配置与文案（2026-12-10 完成）**：`application.yml` 增 `tool.*`；`prompts/system.md` 加工具使用说明；AGENT / README 同步。真实上游冒烟验证了分片形状与回灌格式。
+
+**M5 验收**
+
+- 开 `tool.shell.enabled=true`、白名单里放一条真实可执行文件（Windows 上别用 `echo` / `dir` 这类 cmd 内建）：问「用终端说句话」→ SSE 依次 `tool_call` → `tool_result` → `content` → `done`；`POST /chat` 返回最终答案。
+- 关掉开关：`tools` 为空，模型不会尝试调用。
+- 非白名单命令、带管道或重定向的命令 → `tool_result` 的 `isError=true`，模型改用允许的命令或直接说明。
+- 命令超时 → 结果里写明超时，请求不挂死。
+- 轮次超限 → `error` 事件 / 同步 502，码 `TOOL_LOOP_EXCEEDED`。
+- `./mvnw test` 全绿；新增单测覆盖切参、白名单、元字符、截断、超时、轮次上限、`tool_calls` 聚合。
+
+> **提交状态**：M0 = `4cd28c8`、`d6b5c6f`；M1 = `19cf76c`、`419c5a1`；M2 = `d977c6c`；M3 = `15d2cbf`；M4 = `5d237b8`。M5 已完成，改动仍在工作区，尚未提交。
 
 ---
 
@@ -596,3 +690,10 @@ src/main/resources/
 | 15 | **流式客户端不能用 JDK HttpClient**：`JdkClientHttpRequestFactory.setReadTimeout` 是整条请求的总时限（实测：5s 配置把 15s 慢流的第 5 秒掐断），流式必须用 `SimpleClientHttpRequestFactory`（HttpURLConnection，空闲超时）。改回 JDK 客户端会让长回答被截断 |
 | 16 | **反向代理会缓冲 SSE**：nginx 默认 `proxy_buffering on` 会把逐片推送攒成大块（甚至等流结束），表现为「前端一直空白然后一次性出现」。后端已发 `X-Accel-Buffering: no`，代理侧仍要确认关闭缓冲、关闭压缩（gzip 也会延迟 flush） |
 | 17 | **客户端断开是常态，不是异常**：`SseEmitter.send` 抛 `IOException`/`AsyncRequestNotUsableException`，`GlobalExceptionHandler` 已单独吞掉后者；若以后改异常处理，注意别让兜底 handler 在已提交的 `text/event-stream` 上写 ProblemDetail |
+| 18 | **本地终端工具 = 模型手里的 RCE**：白名单 + 无 shell 元字符是唯一闸门，`tool.shell.enabled` 默认 false。M7 接入文档 / 网页后，提示词注入可以直接驱动它——加白名单前先想清楚「最坏能删掉什么」 |
+| 19 | **流式线程不继承 ThreadLocal**：`ChatController` 把推流交给虚拟线程，`UserContext` 在那边取不到。M5 已处理（建连线程取好、pump 里 set/clear）；以后新增异步路径注意同样的问题，别在工具里直接读 |
+| 20 | **Windows 控制台编码不是 UTF-8**：`cmd.exe` 输出常是 GBK，按 UTF-8 解码会乱码；`tool.shell.charset` 可改。Linux 部署一般无此问题，但别写死 |
+| 21 | **终端工具能读进程环境变量**：`ProcessBuilder` 默认继承环境，`env` / `printenv` / `set` 一条命令就能把 `LLM_API_KEY`、`JWT_SECRET` 打给模型。白名单里别放这类命令；真要用环境，先决定要不要在 `ShellTool` 里清空环境 |
+| 22 | **thinking 模式下带 `tool_calls` 的 assistant 消息必须回传 `reasoning_content`**：漏了会 400，而且要到第二轮才报错，看起来像工具坏了。改动 `toWireMessages` 或 `ReActLoop` 的 reasoning 累积时要一起想；`reasoning_effort=none` 时没这个要求 |
+| 23 | **白名单里放解释器等于拆掉闸门**：`bash -c` / `cmd /c` / `powershell -Command` / `python -c` / `node -e` 一条命令就能执行任意代码，`allowed-commands` 只比 argv[0]，挡不住参数里的代码；`env` / `printenv` / `set` 则直接打印 `LLM_API_KEY`、`JWT_SECRET`。白名单只放参数可控、行为可预期的具体命令 |
+| 24 | **单轮工具调用条数没有上限**：模型一次可以要求 N 个调用，`ReActLoop` 逐条执行，最坏 N × `tool.call-timeout`；`max-rounds` 只限轮次、不减条数。接 MCP 前补 `tool.max-calls-per-round`（超出部分给错误结果，别执行） |

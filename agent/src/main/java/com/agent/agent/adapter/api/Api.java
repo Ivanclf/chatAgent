@@ -29,10 +29,11 @@ public interface Api {
     /**
      * 流式对话：阻塞到整条流结束，增量经 {@code sink} 实时交出。
      *
-     * <p>事件约定与异常行为见 {@code LlmClient#chatStream}：正常只发 reasoning / content
-     * 与结尾一个 done，错误以异常上抛，由上层翻译。
+     * <p>事件约定与异常行为见 {@code LlmClient#chatStream}：正常发 reasoning / content；
+     * 模型要调工具时发 {@code ToolCallRequested} 且<b>不发</b> done（由 {@code ReActLoop}
+     * 在最后一轮发）；错误以异常上抛，由上层翻译。
      *
-     * @param command 已校验的消息列表
+     * @param command 已校验的消息列表（含本次可用工具）
      * @param sink    事件消费者
      */
     void chatStream(ChatCommand command, Consumer<AgentEvent> sink);

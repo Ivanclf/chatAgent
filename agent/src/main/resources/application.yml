@@ -92,3 +92,17 @@ mcp:
   tool-timeout: 30s
   allowed-tools: []          # 空 = 全部允许；建议显式白名单
   servers: []                # {name, transport(stdio|http), command, args, url}
+
+# 本地工具（M5）：默认全关。开启终端前先把 allowed-commands 想清楚——
+# 白名单 + 拒绝 shell 元字符是唯一的闸门（见 AGENT.md §7.6）。
+tool:
+  allowed-tools: []          # 空 = 只受注册结果约束；M5 只有 run_command
+  max-rounds: 5              # 一次请求里「模型 → 工具」的最大轮次
+  call-timeout: 15s          # 单次工具调用上限（执行器中断 + 工具内杀进程共用）
+  max-output-chars: 8000     # 工具输出截断长度
+  shell:
+    enabled: false           # false = 不注册 run_command，模型看不到它
+    allowed-commands: []     # 比 argv[0]；空 = 全部拒绝。只放具体命令，别放解释器（python/node/bash/cmd）、env
+    work-dir: ${user.dir}    # 命令工作目录，启动期校验
+    charset: UTF-8           # 子进程输出编码；Windows 控制台常是 GBK
+    max-command-chars: 2000  # 单条命令长度上限

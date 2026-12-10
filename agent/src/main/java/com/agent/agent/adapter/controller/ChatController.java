@@ -7,6 +7,7 @@ import com.agent.agent.application.chat.ChatService;
 import com.agent.agent.application.chat.StreamAbortedException;
 import com.agent.agent.common.exception.AgentException;
 import com.agent.agent.common.exception.ErrorCode;
+import com.agent.agent.common.security.UserContext;
 import com.agent.agent.config.StreamConfig;
 import com.agent.agent.config.properties.SseProperties;
 import jakarta.servlet.http.HttpServletResponse;
@@ -29,8 +30,9 @@ import java.util.concurrent.Executor;
 /**
  * 对话接口：同步 {@code POST /api/v1/chat} 与流式 {@code POST /api/v1/chat/stream}。
  *
- * <p>鉴权由 {@code AuthInterceptor} 统一负责（两条路径都不在白名单里）；
- * 这里不读 {@code userId}——M3/M4 的对话无状态，不落库、不拼 RAG。
+ * <p>鉴权由 {@code AuthInterceptor} 统一负责（两条路径都不在白名单里）。
+ * 对话本身无状态（不落库、不拼 RAG）；{@code userId} 只在流式路径取一次，
+ * 用于把工具审计日志的用户绑定到推流线程（见 {@link #pump}）。
  *
  * <p><b>流式的两条边界</b>：
  * <ul>
@@ -86,6 +88,9 @@ public class ChatController {
     public SseEmitter stream(@Valid @RequestBody ChatRequest request, HttpServletResponse response) {
         // 校验放在创建 emitter 之前：失败仍是 400，而不是 200 + error 事件
         ChatCommand command = chatService.prepare(request.toMessages());
+        // 推流在另一条虚拟线程上跑，ThreadLocal 不会跟过去：在这里取好，交给 pump 线程绑定。
+        // 工具审计日志（ToolExecutor）要从 UserContext 读 userId，不修就是空的。
+        String userId = UserContext.requireUserId();
 
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         response.setHeader(HEADER_ACCEL_BUFFERING, "no");
@@ -93,7 +98,7 @@ public class ChatController {
         SseEmitter emitter = new SseEmitter(NO_ASYNC_TIMEOUT);
         SseStreamBridge bridge = new SseStreamBridge(emitter);
         startHeartbeat(bridge, sseProperties);
-        executor.execute(() -> pump(command, bridge));
+        executor.execute(() -> pump(userId, command, bridge));
         return emitter;
     }
 
@@ -129,8 +134,12 @@ public class ChatController {
      *
      * <p>任务里<b>绝不能</b>让异常逃出去：容器此时已经在写响应，抛出去只会让 Spring
      * 尝试再写一次 500。
+     *
+     * <p>{@code userId} 由建连线程传进来，在这里绑定到推流线程：{@code ThreadLocal} 不跨线程，
+     * 不绑定的话工具审计日志里的用户就是空的。结束时无论成败都清掉。
      */
-    private void pump(ChatCommand command, SseStreamBridge bridge) {
+    private void pump(String userId, ChatCommand command, SseStreamBridge bridge) {
+        UserContext.set(userId);
         try {
             chatService.stream(command, bridge::emit);
         } catch (StreamAbortedException e) {
@@ -142,6 +151,7 @@ public class ChatController {
             bridge.fail(ErrorCode.INTERNAL_ERROR, ErrorCode.INTERNAL_ERROR.message());
         } finally {
             bridge.complete();
+            UserContext.clear();
         }
     }
 }

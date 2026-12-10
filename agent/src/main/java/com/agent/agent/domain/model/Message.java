@@ -74,6 +74,16 @@ public record Message(Role role, String content, String reasoning,
         return new Message(Role.ASSISTANT, "", reasoning, toolCalls, null);
     }
 
+    /**
+     * 模型边说话边调工具：正文与 {@code toolCalls} 同时存在。
+     *
+     * <p>{@code ReActLoop} 回放同步响应时用：既保留模型说的话，也保留它要调的调用，
+     * 不能只留一半。
+     */
+    public static Message assistantCallingTools(String content, List<ToolCall> toolCalls, String reasoning) {
+        return new Message(Role.ASSISTANT, content == null ? "" : content, reasoning, toolCalls, null);
+    }
+
     /** 工具执行结果回灌给模型的那条消息。 */
     public static Message tool(String toolCallId, String content) {
         return new Message(Role.TOOL, content, null, List.of(), toolCallId);

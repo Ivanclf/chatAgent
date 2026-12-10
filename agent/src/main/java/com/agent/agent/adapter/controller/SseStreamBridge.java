@@ -25,9 +25,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * </ul>
  *
  * <p>事件名与载荷严格按 AGENT §8：{@code reasoning}/{@code content} 是 {@code {"delta"}}，
- * {@code done} 是 {@code {"finishReason"}}，{@code error} 是 {@code {"code","message"}}。
- * 工具与引用的事件 M4 不产生，但映射现在就补齐——{@code switch} 对 sealed 接口穷举，
- * M5/M6 加事件类型时这里不补齐就编译不过。
+ * {@code done} 是 {@code {"finishReason"}}，{@code error} 是 {@code {"code","message"}}；
+ * {@code tool_call} / {@code tool_result} 由 M5 的 {@code ReActLoop} 产生。
+ * {@code switch} 对 sealed 接口穷举，新增事件类型时这里不补齐就编译不过。
  */
 final class SseStreamBridge {
 

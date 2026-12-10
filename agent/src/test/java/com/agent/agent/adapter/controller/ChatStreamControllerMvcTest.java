@@ -5,9 +5,14 @@ import com.agent.agent.application.chat.ChatService;
 import com.agent.agent.common.exception.AgentException;
 import com.agent.agent.common.exception.ErrorCode;
 import com.agent.agent.common.exception.GlobalExceptionHandler;
+import com.agent.agent.common.security.UserContext;
 import com.agent.agent.config.properties.SseProperties;
 import com.agent.agent.domain.model.AgentEvent;
 import com.agent.agent.domain.model.Message;
+import com.agent.agent.domain.model.ToolCall;
+import com.agent.agent.domain.model.ToolResult;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
@@ -16,10 +21,13 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.validation.beanvalidation.LocalValidatorFactoryBean;
+import org.springframework.web.servlet.HandlerInterceptor;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -63,6 +71,21 @@ class ChatStreamControllerMvcTest {
                         new ChatController(chatService, Runnable::run, new SseProperties(Duration.ZERO)))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setValidator(validator)
+                // 控制器要从 UserContext 取 userId（工具审计用），这里补上拦截器，不引完整鉴权
+                .addInterceptors(new HandlerInterceptor() {
+                    @Override
+                    public boolean preHandle(HttpServletRequest request, HttpServletResponse response,
+                                             Object handler) {
+                        UserContext.set("test-user");
+                        return true;
+                    }
+
+                    @Override
+                    public void afterCompletion(HttpServletRequest request, HttpServletResponse response,
+                                                Object handler, Exception ex) {
+                        UserContext.clear();
+                    }
+                })
                 .build();
     }
 
@@ -111,6 +134,36 @@ class ChatStreamControllerMvcTest {
     }
 
     @Test
+    void emitsToolCallAndToolResultFrames() throws Exception {
+        when(chatService.prepare(anyList())).thenReturn(command());
+        doAnswer(invocation -> {
+            Consumer<AgentEvent> sink = invocation.getArgument(1);
+            sink.accept(new AgentEvent.ToolCallRequested(
+                    new ToolCall("call_1", "run_command", Map.of("command", "ls"))));
+            sink.accept(new AgentEvent.ToolCallFinished("call_1", ToolResult.ok("exit=0\nok")));
+            sink.accept(new AgentEvent.Done("stop"));
+            return null;
+        }).when(chatService).stream(any(ChatCommand.class), any());
+
+        MvcResult result = perform();
+        MvcResult dispatched = mockMvc.perform(asyncDispatch(result)).andExpect(status().isOk()).andReturn();
+        String body = dispatched.getResponse().getContentAsString(StandardCharsets.UTF_8);
+
+        assertThat(body)
+                .contains("event:tool_call")
+                .contains("\"name\":\"run_command\"")
+                .contains("\"command\":\"ls\"")
+                .contains("event:tool_result")
+                .contains("\"isError\":false")
+                .contains("\"result\":\"exit=0");
+        // 事件顺序必须是 tool_call → tool_result → done，客户端才能按顺序渲染
+        assertThat(body.indexOf("event:tool_call"))
+                .isLessThan(body.indexOf("event:tool_result"));
+        assertThat(body.indexOf("event:tool_result"))
+                .isLessThan(body.indexOf("event:done"));
+    }
+
+    @Test
     void upstreamFailureBecomesErrorEvent() throws Exception {
         when(chatService.prepare(anyList())).thenReturn(command());
         doThrow(new AgentException(ErrorCode.LLM_UPSTREAM_ERROR))
@@ -155,5 +208,23 @@ class ChatStreamControllerMvcTest {
                 .andExpect(request().asyncNotStarted());
 
         verify(chatService, never()).stream(any(ChatCommand.class), any());
+    }
+
+    @Test
+    void pumpThreadSeesTheRequestUserContext() throws Exception {
+        when(chatService.prepare(anyList())).thenReturn(command());
+        AtomicReference<String> seenInPump = new AtomicReference<>();
+        doAnswer(invocation -> {
+            // ThreadLocal 不跨线程：控制器必须把 userId 显式带进来，否则工具审计日志里是空的
+            seenInPump.set(UserContext.currentUserId().orElse(null));
+            Consumer<AgentEvent> sink = invocation.getArgument(1);
+            sink.accept(new AgentEvent.Done("stop"));
+            return null;
+        }).when(chatService).stream(any(ChatCommand.class), any());
+
+        MvcResult result = perform();
+        mockMvc.perform(asyncDispatch(result)).andExpect(status().isOk());
+
+        assertThat(seenInPump.get()).isEqualTo("test-user");
     }
 }

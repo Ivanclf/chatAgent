@@ -2,7 +2,7 @@
 
 > 自建的聊天 Agent 后端：把订阅的 API Key 变成你自己的 AI 服务，本地网页和手机 App 直接调用。
 
-**状态：M4 已完成** —— 依赖与配置、dev/prod profile、LLM 出站客户端（`RestClient`）、领域模型与错误码体系均已就绪；**登录 / 刷新 / 登出 / 当前用户**、**同步对话 `POST /api/v1/chat`** 与**流式对话 `POST /api/v1/chat/stream`**（SSE，思考链与答案分流）均已可用，服务端 system prompt 与 SSE 心跳也已落地，除白名单接口外都要求 Bearer 令牌，浏览器跨域预检也已放行。进度见[路线图](#路线图)。
+**状态：M5 已完成** —— 依赖与配置、dev/prod profile、LLM 出站客户端（`RestClient`）、领域模型与错误码体系均已就绪；**登录 / 刷新 / 登出 / 当前用户**、**同步对话 `POST /api/v1/chat`**、**流式对话 `POST /api/v1/chat/stream`**（SSE，思考链与答案分流）与**本地终端工具**（ReAct 循环，白名单 + 默认关闭）均已可用，服务端 system prompt 与 SSE 心跳也已落地，除白名单接口外都要求 Bearer 令牌，浏览器跨域预检也已放行。进度见[路线图](#路线图)。
 
 ---
 
@@ -34,11 +34,12 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 | 同步对话 | `POST /api/v1/chat`，一次返回完整答案（已可用） |
 | 深度思考 | 模型支持时透出思维链（reasoning content），前端可折叠展示（已可用） |
 | 流式对话 | `POST /api/v1/chat/stream`，SSE 逐片返回，思考过程与最终答案分开推送（已可用） |
+| 本地终端工具 | 模型可按白名单调用本机命令（`run_command`），结果回灌后继续回答；**默认关闭**（已可用，M5） |
 | MCP 工具 | 接入 MCP 协议的外部工具/资源，让模型能查文件、访问接口（**M6，未实现**） |
 | 知识库 RAG | 上传文档，向量存 Redis，回答时自动引用原文（**M7，未实现**） |
 | 多轮对话 | 上下文由客户端随请求上传，服务端按 `chat.max-messages` / `chat.max-context-chars` 兜底 |
 
-> 带「未实现」标注的两项属后续里程碑（M6 / M7），其余能力在 M4 已可用；详见[路线图](#路线图)。
+> 带「未实现」标注的两项属后续里程碑（M6 / M7）；其余能力在 M5 已可用。本地终端工具默认关闭，详见[路线图](#路线图)。
 
 ## 它不是什么
 
@@ -86,7 +87,7 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 | M2 | 登录鉴权：预置账号、登录、JWT | ✅ 已完成 |
 | M3 | 同步对话 `POST /chat`（请求带 `messages[]` 历史） | ✅ 已完成 |
 | M4 | SSE 流式 + 思维链分流 | ✅ 已完成 |
-| M5 | ReAct 循环 + 本地工具 | ⬜ 未开始 |
+| M5 | ReAct 循环 + 本地终端工具（`run_command`） | ✅ 已完成 |
 | M6 | MCP 外部工具接入 | ⬜ 未开始 |
 | M7 | 文档解析 + RAG（Redis 向量） | ⬜ 未开始 |
 | M8 | 限流 + 上下文限额调优（不做服务端会话存储） | ⬜ 未开始 |
@@ -101,11 +102,13 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 
 > **M4 验收（已通过）**：`curl -N` 调 `POST /api/v1/chat/stream` 能按序收到 `reasoning` → `content` → `done`，中文不乱码；无 token 401、空 messages 400（都发生在建连前）；上游 5xx → HTTP 200 + `error` 事件（`LLM_UPSTREAM_ERROR`）；上游静默超过 `llm.stream-read-timeout` → `error` 事件（`LLM_TIMEOUT`）；持续 15s 的慢流不会被 5s 的空闲超时提前掐断；客户端中途断开后服务端立刻停止读上游，且日志只有一条 debug。补充验收：心跳 2s 时 15s 慢流收到 7 条 `:ping` 且 `done` 后不再发；system prompt 生效后上游收到的角色序列为 `["system","user"]`（同步与流式一致）。2026-12-10 复核：`./mvnw test` 273 项全绿（10 项 Redis 集成测试跳过），并用本地假 SSE 上游把上述场景端到端跑通。补充：`llm.thinking.*` 已接入请求体（`reasoning_effort` 随同步/流式发送，关闭时发 `none`），单测覆盖。
 
+> **M5 验收（已通过，2026-12-10）**：真实 DeepSeek key 下，模型自主发起 `run_command`，SSE 按 `tool_call` → `tool_result` → `content` → `done` 输出，最终回答基于命令结果；关闭 `tool.shell.enabled` 时 `tools` 为空、模型不会尝试调用；白名单外或带 shell 元字符的命令返回 `isError=true` 让模型自愈；超时与轮次超限（`TOOL_LOOP_EXCEEDED`）都有确定行为。真实冒烟还发现 thinking 模式下带 `tool_calls` 的 assistant 消息必须回传 `reasoning_content`（否则第二轮 400），已修并加回归测试。同日复核补了 4 项对抗性测试，修掉流式正文未回放、工具失败后 `tool_call` 悬空、终端输出被二次截断三处问题；`./mvnw test` 341 项全绿（10 项 Redis 集成测试跳过）。
+
 ---
 
 ## 快速开始
 
-> ⚠️ 目前 M4 已完成：登录、刷新、登出、`/auth/me`、**同步对话 `POST /chat`** 与**流式对话 `POST /chat/stream`** 都已可用。其余接口尚未实现，现在调用一律 404：`/tools`（M5/M6）、`/knowledge/**`（M7）。
+> ⚠️ 目前 M5 已完成：登录、刷新、登出、`/auth/me`、**同步对话 `POST /chat`**、**流式对话 `POST /chat/stream`** 与 `GET /tools` 都已可用。本地终端工具**默认关闭**；在配置里打开 `tool.shell.enabled` 并显式列出 `allowed-commands` 后，模型即可调用。`/knowledge/**`（M7）仍为 404。
 
 ### 前置
 
@@ -206,15 +209,15 @@ curl -N -X POST http://localhost:8080/api/v1/chat/stream \
 | GET | `/auth/me` | 是 | 当前用户 |
 | POST | `/chat` | 是 | 同步对话（请求体带完整 `messages[]`）。**已实现** |
 | POST | `/chat/stream` | 是 | SSE 流式对话（同上）。**已实现** |
-| GET | `/tools` | 是 | 可用工具清单。**M5 / M6，未实现** |
+| GET | `/tools` | 是 | 可用工具清单。**已实现（M5）** |
 | POST | `/knowledge/documents` | 是 | 上传文档入库。**M7，未实现** |
 | GET | `/knowledge/documents` | 是 | 文档列表。**M7，未实现** |
 | DELETE | `/knowledge/documents/{id}` | 是 | 删除文档。**M7，未实现** |
 | GET | `/health` | 否 | 健康检查 |
 
-> 标了「未实现」的 4 条路径当前调用返回 404 `RESOURCE_NOT_FOUND`。
+> 标了「未实现」的 3 条知识库路径当前调用返回 404 `RESOURCE_NOT_FOUND`。
 
-SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）、`done`（正常结束）、`error`（出错结束，与 `done` 互斥）。另外会定时收到 `:ping` 注释帧（心跳，防代理掐空闲连接），按 SSE 规范客户端应忽略。`tool_call` / `tool_result` / `citation` 属 M5 / M6 / M7，尚未发出。
+SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）、`done`（正常结束）、`error`（出错结束，与 `done` 互斥）。`tool_call` / `tool_result` 由 M5 的 ReAct 循环在工具执行前后各发一条；`citation` 属 M7，尚未发出。另外会定时收到 `:ping` 注释帧（心跳，防代理掐空闲连接），按 SSE 规范客户端应忽略。
 
 > **没有 `/sessions` 接口**：会话与历史归客户端所有（网页 `localStorage` / App 本地文档），后端不留副本。请求侧长度由 `chat.max-messages`（默认 40）与 `chat.max-context-chars`（默认 100000）兜底，超限直接拒绝，不静默截断。
 >

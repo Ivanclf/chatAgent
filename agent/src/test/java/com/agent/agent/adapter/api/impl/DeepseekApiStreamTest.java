@@ -6,19 +6,25 @@ import com.agent.agent.common.exception.ErrorCode;
 import com.agent.agent.config.properties.LlmProperties;
 import com.agent.agent.domain.model.AgentEvent;
 import com.agent.agent.domain.model.Message;
+import com.agent.agent.domain.model.ToolResult;
+import com.agent.agent.domain.tool.Tool;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.mock.http.client.MockClientHttpRequest;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.test.web.client.RequestMatcher;
 import org.springframework.web.client.RestClient;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -218,5 +224,96 @@ class DeepseekApiStreamTest {
         }))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("client gone");
+    }
+
+    @Test
+    void aggregatesToolCallDeltasAndSkipsDone() {
+        // arguments 是逐片到达的字符串：第一片只有前半截，第二片补完
+        String first = """
+                {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"run_command","arguments":"{\\"command\\":"}}]},"finish_reason":null}]}
+                """;
+        String second = """
+                {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"ls -la\\"}"}}]},"finish_reason":null}]}
+                """;
+        String last = "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}";
+
+        server.expect(requestTo(ENDPOINT))
+                .andExpect(jsonBody(root -> assertThat(
+                        root.path("tools").path(0).path("function").path("name").asString())
+                        .isEqualTo("run_command")))
+                .andRespond(withSuccess(sse(first, second, last), MediaType.TEXT_EVENT_STREAM));
+
+        List<AgentEvent> events = new ArrayList<>();
+        api.chatStream(new ChatCommand(List.of(Message.user("hi")), List.of(runCommand())), events::add);
+
+        // 工具轮次不发 done：客户端不能提前以为流结束，done 由 ReActLoop 在最后一轮发
+        assertThat(events).singleElement().isInstanceOfSatisfying(AgentEvent.ToolCallRequested.class, requested -> {
+            assertThat(requested.call().id()).isEqualTo("call_1");
+            assertThat(requested.call().name()).isEqualTo("run_command");
+            assertThat(requested.call().arguments()).containsEntry("command", "ls -la");
+        });
+        server.verify();
+    }
+
+    @Test
+    void contentBeforeToolCallIsStillStreamed() {
+        String content = "{\"choices\":[{\"delta\":{\"content\":\"我先看看\"},\"finish_reason\":null}]}";
+        String call = """
+                {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"run_command","arguments":"{\\"command\\":\\"ls\\"}"}}]},"finish_reason":"tool_calls"}]}
+                """;
+
+        server.expect(requestTo(ENDPOINT))
+                .andRespond(withSuccess(sse(content, call), MediaType.TEXT_EVENT_STREAM));
+
+        List<AgentEvent> events = new ArrayList<>();
+        api.chatStream(new ChatCommand(List.of(Message.user("hi")), List.of(runCommand())), events::add);
+
+        assertThat(events).extracting(event -> event.getClass().getSimpleName())
+                .containsExactly("Content", "ToolCallRequested");
+    }
+
+    @Test
+    void incompleteToolCallFragmentIsNotHandedToTheTool() {
+        // 缺 id / name 的片段拼不成调用：宁可按空回答失败，也不把半截参数交给工具
+        server.expect(requestTo(ENDPOINT))
+                .andRespond(withSuccess(sse(
+                        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}"
+                ), MediaType.TEXT_EVENT_STREAM));
+
+        assertThatThrownBy(() -> api.chatStream(new ChatCommand(List.of(Message.user("hi"))), event -> { }))
+                .isInstanceOfSatisfying(AgentException.class,
+                        ex -> assertThat(ex.errorCode()).isEqualTo(ErrorCode.LLM_UPSTREAM_ERROR))
+                .hasMessageContaining("空内容");
+    }
+
+    private static RequestMatcher jsonBody(Consumer<JsonNode> assertions) {
+        return request -> {
+            String body = ((MockClientHttpRequest) request).getBodyAsString();
+            assertions.accept(JsonMapper.builder().build().readTree(body));
+        };
+    }
+
+    private static Tool runCommand() {
+        return new Tool() {
+            @Override
+            public String name() {
+                return "run_command";
+            }
+
+            @Override
+            public String description() {
+                return "执行白名单内的终端命令";
+            }
+
+            @Override
+            public String parametersSchema() {
+                return "{\"type\":\"object\"}";
+            }
+
+            @Override
+            public ToolResult invoke(Map<String, Object> arguments) {
+                return ToolResult.ok("");
+            }
+        };
     }
 }

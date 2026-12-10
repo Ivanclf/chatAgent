@@ -58,7 +58,8 @@ public abstract class AbstractApiImpl implements Api {
     private final String model;
     private final RestClient restClient;
     private final RestClient streamRestClient;
-    private final JsonMapper jsonMapper;
+    /** 厂商实现共用：请求体拼装、工具 schema / 参数解析都要它。 */
+    protected final JsonMapper jsonMapper;
 
     /**
      * @param provider        厂商业务名

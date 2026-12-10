@@ -72,17 +72,20 @@ public enum ErrorCode {
 
     // ---------- 工具 ----------
 
-    /** 模型调了注册表里没有的工具名。 */
+    /** 模型调了注册表里没有的工具名。M5 以 {@code isError} 结果回给模型，让它自己改，不中断整轮对话。 */
     TOOL_NOT_FOUND(HttpStatus.BAD_REQUEST, "工具不存在"),
 
-    /** 命中 {@code mcp.allowed-tools} 白名单之外。 */
+    /** 命中 {@code tool.allowed-tools} / {@code mcp.allowed-tools} 白名单之外；同样以 {@code isError} 结果返回。 */
     TOOL_NOT_ALLOWED(HttpStatus.FORBIDDEN, "工具不在允许清单内"),
 
-    /** 单次工具调用超时（默认 30s）。 */
+    /** 单次工具调用超时（默认 15s，见 {@code tool.call-timeout}）。 */
     TOOL_TIMEOUT(HttpStatus.GATEWAY_TIMEOUT, "工具调用超时"),
 
     /** 工具调用失败：MCP 传输错误、本地工具抛异常。 */
     TOOL_CALL_FAILED(HttpStatus.BAD_GATEWAY, "工具调用失败"),
+
+    /** 模型连续调工具超过 {@code tool.max-rounds}：一次请求不能无限循环烧 token。 */
+    TOOL_LOOP_EXCEEDED(HttpStatus.BAD_GATEWAY, "工具调用轮次超过上限"),
 
     // ---------- 知识库 / RAG ----------
 
