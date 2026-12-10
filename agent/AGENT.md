@@ -22,11 +22,11 @@
 
 | 项 | 选型 | 备注 |
 |---|---|---|
-| Java | 21 | **pom 现为 17，需改**；本机 JDK 21.0.2 |
+| Java | 21 | pom 已改 21；本机 JDK 21.0.2 |
 | Spring Boot | 4.2.0 | |
 | Spring Framework | 7.1.0 | 由 Boot 4.2.0 带入 |
 | Web | Spring MVC（`spring-boot-starter-webmvc`） | 保持现状，不用 WebFlux |
-| LLM 调用 | **手搓 RestTemplate** | 不用 Spring AI / 官方 SDK |
+| LLM 调用 | **手搓 RestClient** | 不用 Spring AI / 官方 SDK；`RestTemplate` 自 7.1 起 `forRemoval`，不再使用 |
 | JSON | **Jackson 3**（`tools.jackson`，3.1.8） | Boot 4 默认，见 §11 风险 |
 | 流式 | MVC `SseEmitter` + 虚拟线程 | `spring.threads.virtual.enabled=true` |
 | 密码哈希 | `spring-security-crypto` 7.2.0 | 只用 `BCryptPasswordEncoder`，不引完整 Spring Security |
@@ -37,7 +37,7 @@
 | 测试 | JUnit 6.1.3 / Mockito 5.24 / AssertJ 3.27 / Awaitility 4.3 | Boot 4 自带 |
 | 构建 | Maven Wrapper（3.10.2） | 统一 `./mvnw`，不用 PATH 的 3.9.6 |
 
-**为什么手搓 RestTemplate 可行**：RestTemplate 阻塞，一条 SSE 连接占一个线程。Java 21 虚拟线程让这个代价几乎为零（一连接一虚拟线程），比 WebFlux 简单得多。
+**为什么手搓 RestClient 可行**：RestClient 阻塞，一条 SSE 连接占一个线程。Java 21 虚拟线程让这个代价几乎为零（一连接一虚拟线程），比 WebFlux 简单得多。
 
 **为什么不引完整 Spring Security**：只需要 Bearer token 校验一件事，引入 filter chain、CSRF、会话管理反而增加理解成本。用轻量 `spring-security-crypto` 拿密码哈希、`java-jwt` 拿签发校验，拦截器自己做。
 
@@ -85,7 +85,7 @@ src/main/java/com/agent/agent/
 ├── AgentApplication.java                        ✓ 启动类
 │
 ├── config/                                      ✓（仅 LLM 部分）
-│   ├── LlmConfig.java                           ✓ llmRestTemplate / llmStreamRestTemplate（超时按非流式/流式分开；JsonMapper 用 Boot 自动装配，不自己 new）
+│   ├── LlmConfig.java                           ✓ llmRestClient / llmStreamRestClient（RestClient + JdkClientHttpRequestFactory，超时按非流式/流式分开；JsonMapper 用 Boot 自动装配，不自己 new）
 │   ├── RedisConfig.java                         ✗ 连接工厂 + 启动建向量索引
 │   ├── McpClientConfig.java                     ✗ 装配 MCP sync client
 │   ├── AuthConfig.java                          ✗ 拦截器注册 + 免鉴权路径白名单
@@ -113,7 +113,7 @@ src/main/java/com/agent/agent/
 │   │   ├── Api.java                             ✓ 端口，**0 方法，契约待补**
 │   │   ├── ApiFactory.java                      ✓ @Component + Map<String,Api>，**缺查找方法**
 │   │   └── impl/
-│   │       ├── AbstractApiImpl.java             ✓ 空抽象，**待承载 RestTemplate**
+│   │       ├── AbstractApiImpl.java             ✓ 空抽象，**待承载 RestClient**
 │   │       └── DeepseekApiImpl.java             ✓ @Service，**无能力**
 │   │
 │   ├── parser/                                  ✓ 外部文本文件解析
@@ -203,16 +203,16 @@ src/main/resources/
 | 类型 | 现状 | 目标职责 |
 |---|---|---|
 | `Api` | 0 方法 | 定义 `chat(...)`（非流式）与 `chatStream(...)`（流式，回调逐事件） |
-| `AbstractApiImpl` | 空 | 持有 `RestTemplate`、`JsonMapper`、`LlmProperties`；实现通用 SSE 逐行解析、超时、错误码转译；声明 `provider()` 供工厂索引 |
+| `AbstractApiImpl` | 空 | 持有 `RestClient`（按名注入非流式 / 流式两个 Bean）、`JsonMapper`、`LlmProperties`；实现通用 SSE 逐行解析、超时、错误码转译；声明 `provider()` 供工厂索引 |
 | `DeepseekApiImpl` | 空 `@Service` | `provider()` 返回 `deepseek`；处理 `reasoning_content`；提供默认 model / base-url |
 | `ApiFactory` | 只有 Map | 补 `get(String provider)`，按 `provider()` 建索引，未命中抛 `AgentException` |
 
-**RestTemplate 流式实现要点**
+**RestClient 流式实现要点**
 
 - 请求体 `stream: true`，Header `Accept: text/event-stream`。
-- 必须用 `RestTemplate.execute` + `ResponseExtractor` 读 `InputStream` 逐行解析。
-- **禁止** `getForObject` / `postForObject` 取流式响应——会全量缓冲，流式失效。
-- 连接超时与读超时分开配；流式读超时放宽（默认 300s）。
+- 必须用 `restClient.post()...exchange((request, response) -> ...)` 读 `response.getBody()` 的 `InputStream` 逐行解析。
+- **禁止** `retrieve().body(...)` / `body(String.class)` 取流式响应——会全量缓冲，流式失效。
+- 连接超时与读超时分开配；流式读超时放宽（默认 300s）。`JdkClientHttpRequestFactory.setReadTimeout` 按**单次读取**计时，上游持续吐 token 不会触发。
 - 只处理 `data:` 行，遇 `data: [DONE]` 终止。
 - 客户端断连时在 `SseEmitter.onCompletion` / `onError` 关闭上游流，否则 token 白烧。
 
@@ -267,11 +267,11 @@ src/main/resources/
 | 2 | `ParserFactory` / `ApiFactory` | 只有 `Map` 字段，**无查找方法**，也不处理未命中 | 补 `get(...)`，未命中抛业务异常 |
 | 3 | `Api` | 0 方法，契约缺失；`DeepseekApiImpl` 注册了但无法被调用 | 先定契约再写实现 |
 | 4 | `ApiFactory` | `@Resource Map<String, Api>` 的键是 bean 名（`deepseekApiImpl`），不是 provider 名 | 用 `provider()` 建业务名索引 |
-| 5 | `AbstractApiImpl` | 空抽象类，未承载 `RestTemplate`，模板方法方法名不副实 | 公共逻辑下沉，子类只留 provider 差异 |
+| 5 | `AbstractApiImpl` | 空抽象类，未承载 `RestClient`，模板方法方法名不副实 | 公共逻辑下沉，子类只留 provider 差异 |
 | 6 | `application/login`、`domain/user` | 目录为空，登录链路零实现 | 按 §5.3 补齐 |
 | 7 | `application.yml` | 仍只有 `spring.application.name` | 按 §9 补全，并补 `-dev` / `-prod` 两个 profile |
 | 8 | `pom.xml` | 仍是 Java 17，无 Redis / MCP / JWT / BCrypt / validation / actuator 依赖 | 按 §9 补 |
-| 9 | 无 `config` | `RestTemplate`、`JsonMapper`、拦截器均未装配 | 先建 `LlmConfig`、`AuthConfig` |
+| 9 | 无 `config` | `RestClient`、`JsonMapper`、拦截器均未装配 | 先建 `LlmConfig`、`AuthConfig` |
 
 > 第 7、8、9 条已在 M0 修完（见 §10）；1–6 分属 M1–M7。
 
@@ -409,7 +409,7 @@ src/main/resources/
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| M0 ✅ | pom 改 Java 21 + 补依赖、基础档与 `-dev`/`-prod` profile、删 `static`/`templates`、`LlmConfig` 装配 RestTemplate、首次 commit | 已验收：`./mvnw test` 通过，启动后 `GET /health` 返回 `{"status":"UP"}` |
+| M0 ✅ | pom 改 Java 21 + 补依赖、基础档与 `-dev`/`-prod` profile、删 `static`/`templates`、`LlmConfig` 装配 RestClient、首次 commit | 已验收：`./mvnw test` 通过，启动后 `GET /health` 返回 `{"status":"UP"}` |
 | M1 | `domain/model` + `domain/user` + `domain/tool` + `SessionRepository` + `ErrorCode`/`AgentException` | 编译通过，字段定稿 |
 | M2 | 认证：`RedisUserStore`（含 SETNX）+ `BootstrapUserSeeder` + `LoginService` + `TokenService` + `AuthController` + `AuthInterceptor` | 启动预置账号可登录拿 token，带 token 访问受保护接口通过、无 token 被拒 |
 | M3 | 定 `Api` 契约 → `AbstractApiImpl` 通用逻辑 → `DeepseekApiImpl` 非流式 → `ChatService` → `POST /chat` | 带 token 的 curl 能拿到回答 |
@@ -428,7 +428,7 @@ src/main/resources/
 | 1 | **Redis 必须有 query engine**（Redis Stack / Redis ≥ 8），否则 RAG 做不了 |
 | 2 | **Jackson 2 / 3 混用**：Boot 4 默认 Jackson 3（`tools.jackson`）；MCP SDK 0.14.1 依赖 Jackson 2（`com.fasterxml.jackson`）。手搓 LLM 解析统一注入 Jackson 3 的 `JsonMapper`，**禁止**自己 `new` Jackson 2 的 `ObjectMapper` |
 | 3 | 本机 Maven 镜像 `alimaven` 与 `~/.m2` 内 `_remote.repositories` 的 `central` 来源冲突，离线构建失败，需联网 `./mvnw -U` |
-| 4 | `RestTemplate` 官方属维护模式（推荐 RestClient），本项目按需求仍用手搓 RestTemplate |
+| 4 | `RestTemplate` 自 Spring Framework 7.1 起已 `@Deprecated(forRemoval=true)`；本项目改用同源阻塞方案 **`RestClient`**（`exchange` 拿原始流，不引 Reactor） |
 | 5 | MCP SDK 本地可用版本 0.14.1，偏旧；升级需确认 `mcp-core` 同版本可得 |
 | 6 | **用户存 Redis 无事务、无关系约束**，并发建号靠 `SETNX` 保证唯一性，只覆盖"首次创建"场景 |
 | 7 | **改配置不会改密码**：`SETNX` 只建不改。运维改密码必须直接操作 Redis，否则会误以为重启生效 |

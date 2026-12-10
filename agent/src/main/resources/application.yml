@@ -5,12 +5,11 @@ server:
 spring:
   application:
     name: agent
-  # 未显式指定 profile 时按 dev 跑；生产启动必须显式 -Dspring.profiles.active=prod
   profiles:
     default: dev
   threads:
     virtual:
-      enabled: true          # 必开：SSE 一条连接占一个虚拟线程
+      enabled: true          # SSE 一条连接占一个虚拟线程
   servlet:
     multipart:
       max-file-size: 20MB    # 单个文档上限
@@ -32,7 +31,6 @@ management:
     health:
       show-details: never
 
-# JWT：secret 只走环境变量 JWT_SECRET（≥32 字节），不在文件里写明文
 jwt:
   secret: ${JWT_SECRET:}
   issuer: chatagent
@@ -66,5 +64,5 @@ rag:
 mcp:
   enabled: true
   tool-timeout: 30s
-  allowed-tools: []          # 空 = 全部允许；生产建议显式白名单
+  allowed-tools: []          # 空 = 全部允许；建议显式白名单
   servers: []                # {name, transport(stdio|http), command, args, url}

@@ -5,9 +5,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import java.time.Duration;
 
 /**
- * {@code llm.*} 配置载体，只放数据、不放逻辑。
+ * {@code llm.*} 配置载体。
  *
- * <p>缺省值写在紧凑构造器里：yml 少写一项不会把 null 传进 RestTemplate，
+ * <p>缺省值写在紧凑构造器里：yml 少写一项不会把 null 传进出站客户端，
  * 免得在 Bean 装配阶段炸成 NPE。
  */
 @ConfigurationProperties(prefix = "llm")
