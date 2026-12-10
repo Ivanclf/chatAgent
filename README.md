@@ -37,7 +37,7 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 
 ## 它不是什么
 
-- **不是**网页端 UI：本项目只做后端，前端（网页 / App）由你另行实现
+- **不是**网页端 UI：本项目只做后端，前端（网页 / App）另行实现
 - **不是**开放注册的服务：没有注册入口，账号靠配置文件预置，适合自用与熟人小圈子
 - **不是**面向公网的 SaaS：**没有**计费、配额、权限分级、第三方登录
 - **不是**模型的替代品：它只是大模型之上的一层编排，算力仍来自你订阅的厂商
@@ -67,7 +67,7 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 
 登录部分刻意只用了 `spring-security-crypto`（密码哈希）和 `java-jwt`（令牌签发），没有引入完整的 Spring Security，避免为一件 Bearer 校验的事背上整套 filter chain。
 
-细节设计见 [AGENT.md](AGENT.md)。
+细节设计见 [AGENT.md](agent/AGENT.md)。
 
 ---
 
@@ -218,7 +218,7 @@ profile 相关：
 | `application-dev.yml` | 开发档：预置测试账号（可写明密码）、DEBUG 日志 |
 | `application-prod.yml` | 生产档：预置账号密码走环境变量 |
 
-完整配置说明见 [AGENT.md §9](AGENT.md)。
+完整配置说明见 [AGENT.md §9](agent/AGENT.md)。
 
 ---
 
@@ -272,7 +272,7 @@ Java 21 · Spring Boot 4.2.0 · Spring MVC · 手写 RestTemplate · JWT（java-
 
 ## 文档
 
-- [AGENT.md](AGENT.md) —— 架构设计、目录职责、接口契约、开发里程碑与编码规范
+- [AGENT.md](agent/AGENT.md) —— 架构设计、目录职责、接口契约、开发里程碑与编码规范
 
 ---
 
