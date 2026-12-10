@@ -1,10 +1,12 @@
 package com.agent.agent.config;
 
 import com.agent.agent.config.properties.LlmProperties;
+import com.agent.agent.domain.user.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.web.client.RestClient;
 
 import java.time.Duration;
@@ -17,6 +19,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest
 class LlmConfigTest {
+
+    /** 与 {@code AgentApplicationTests} 同样的理由：不让启动期 Seeder 写真实 Redis。 */
+    @MockitoBean
+    private UserRepository userRepository;
 
     @Autowired
     @Qualifier(LlmConfig.REST_CLIENT)

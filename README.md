@@ -2,7 +2,7 @@
 
 > 自建的聊天 Agent 后端：把订阅的 API Key 变成你自己的 AI 服务，本地网页和手机 App 直接调用。
 
-**状态：M1 已完成** —— 依赖与配置、dev/prod profile、LLM 出站客户端（`RestClient`）、领域模型（用户 / 消息 / 工具 / 文档 / 流式事件）、错误码与全局异常处理均已就绪；服务能启动、`GET /health` 可通，但登录与对话业务尚未实现，**暂时还不能聊天**。进度见[路线图](#路线图)。
+**状态：M2 已完成** —— 依赖与配置、dev/prod profile、LLM 出站客户端（`RestClient`）、领域模型与错误码体系均已就绪；**登录 / 刷新 / 登出 / 当前用户**已可用，除白名单接口外都要求 Bearer 令牌，浏览器跨域预检也已放行。对话业务属于 M3，尚未实现，**暂时还不能聊天**。进度见[路线图](#路线图)。
 
 ---
 
@@ -80,7 +80,7 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 |---|---|---|
 | M0 | 依赖与配置、profile 拆分、RestClient 装配、启动可跑 | ✅ 已完成 |
 | M1 | 领域模型（用户、消息、工具）、错误码体系 | ✅ 已完成 |
-| M2 | 登录鉴权：预置账号、登录、JWT | ⬜ 未开始 |
+| M2 | 登录鉴权：预置账号、登录、JWT | ✅ 已完成 |
 | M3 | 同步对话 `POST /chat`（请求带 `messages[]` 历史） | ⬜ 未开始 |
 | M4 | SSE 流式 + 思维链分流 | ⬜ 未开始 |
 | M5 | ReAct 循环 + 本地工具 | ⬜ 未开始 |
@@ -92,11 +92,13 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 
 > **M0 验收（已通过）**：`./mvnw clean package` 与 `./mvnw test` 全绿；`java -jar target/agent-0.0.1-SNAPSHOT.jar` 启动后 `curl localhost:8080/health` 返回 `{"status":"UP"}`。
 
+> **M2 验收（已通过）**：启动预置账号可登录拿 token；带 token 访问 `/api/v1/auth/me` 通过，无 token 返回 401；refresh 令牌一次性（旋转），登出后立即失效；浏览器预检 `OPTIONS` 返回 200 且实际请求仍鉴权。
+
 ---
 
 ## 快速开始
 
-> ⚠️ 目前只到 M1：领域模型与错误码体系已就绪，但**还没有任何业务接口**，服务能启动、`GET /health` 可通。下面的登录与对话命令属于 M3 完成后的目标形态，现在执行会 404。
+> ⚠️ 目前只到 M2：登录、刷新、登出与 `/auth/me` 已可用，但**对话接口尚未实现**（M3），`/chat`、`/chat/stream` 现在调用会 404。下面的对话命令属于 M3 完成后的目标形态。
 
 ### 前置
 
@@ -135,6 +137,7 @@ export LLM_API_KEY=sk-xxxxxxxxxxxx
 export LLM_BASE_URL=https://api.deepseek.com
 export LLM_MODEL=deepseek-chat
 export JWT_SECRET=$(openssl rand -base64 32)   # 至少 32 字节，且要固定保存
+export CORS_ALLOWED_ORIGINS=https://chat.example.com   # 仅前后端不同域时需要；默认只放行本机端口
 ```
 
 ### 启动
@@ -182,13 +185,15 @@ curl -N -X POST http://localhost:8080/api/v1/chat/stream \
 
 ## API 速览
 
-统一前缀 `/api/v1`。除 `login` 与 `refresh` 外，全部需要 `Authorization: Bearer <token>`。错误统一返回 RFC 9457 `ProblemDetail`，前端用其中的 `code` 字段分支判断。
+统一前缀 `/api/v1`。除 `login`、`refresh`、`logout` 外，全部需要 `Authorization: Bearer <token>`。错误统一返回 RFC 9457 `ProblemDetail`，前端用其中的 `code` 字段分支判断。
+
+> **跨域**：默认只放行本机来源（`http://localhost:[*]`、`http://127.0.0.1:[*]`），前后端不同域时用 `CORS_ALLOWED_ORIGINS` 显式列出。浏览器预检 `OPTIONS` 不需要令牌，实际请求仍逐个鉴权；401 / 429 响应也带 CORS 头，前端读得到 `code` 与 `Retry-After`。
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
 | POST | `/auth/login` | 否 | 登录，返回 access + refresh |
 | POST | `/auth/refresh` | 否 | 刷新令牌 |
-| POST | `/auth/logout` | 是 | 登出，吊销 refresh token |
+| POST | `/auth/logout` | 否 | 登出，吊销 refresh token（access 过期后也能登出） |
 | GET | `/auth/me` | 是 | 当前用户 |
 | POST | `/chat` | 是 | 同步对话（请求体带完整 `messages[]`） |
 | POST | `/chat/stream` | 是 | SSE 流式对话（同上） |
@@ -215,6 +220,7 @@ SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）�
 | `LLM_MODEL` | 对话模型 |
 | `LLM_EMBEDDING_MODEL` | 向量模型（RAG 用） |
 | `JWT_SECRET` | 令牌签名密钥，**至少 32 字节，务必固定保存** |
+| `CORS_ALLOWED_ORIGINS` | 浏览器跨域来源白名单（逗号分隔）；默认只放行本机端口 |
 | `REDIS_HOST` / `REDIS_PORT` | Redis 地址 |
 | `MCP_REMOTE_URL` | 远程 MCP 服务地址（可选） |
 
@@ -253,7 +259,7 @@ profile 相关：
 - 建议给模型 API Key 设置消费上限，异常时能及时止损；
 - 登录失败次数有锁定保护（默认 5 次锁 15 分钟），可调。
 
-> 请注意区分：登录模块**目录已建、代码未实现**，路线图 M2 才落地。在那之前项目没有任何鉴权。
+> M2 已落地：除登录 / 刷新 / 登出 / 健康检查外都要 Bearer 令牌；`OPTIONS` 预检不鉴权，但触达不到任何业务方法。`CORS_ALLOWED_ORIGINS` 是白名单，**不要配成 `*`**。
 
 ---
 

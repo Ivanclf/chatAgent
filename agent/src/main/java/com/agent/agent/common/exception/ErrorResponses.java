@@ -2,6 +2,7 @@ package com.agent.agent.common.exception;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -26,14 +27,23 @@ final class ErrorResponses {
     private ErrorResponses() {
     }
 
-    /** 用错误码自己的状态与默认文案。 */
+    /** 用错误码的状态与默认文案。 */
     static ResponseEntity<ProblemDetail> of(ErrorCode code) {
         return of(code, null);
     }
 
     /** 用错误码的状态，覆盖默认文案；{@code detail} 为空白时回落到默认文案。 */
     static ResponseEntity<ProblemDetail> of(ErrorCode code, String detail) {
-        return build(code.status(), code, detail);
+        return of(code, detail, null);
+    }
+
+    /**
+     * 同上，并附带 {@code Retry-After}。
+     *
+     * @param retryAfterSeconds 建议的重试秒数；{@code null} 表示不带该头
+     */
+    static ResponseEntity<ProblemDetail> of(ErrorCode code, String detail, Long retryAfterSeconds) {
+        return build(code.status(), code, detail, retryAfterSeconds);
     }
 
     /** 校验失败：{@code errors} 是「字段：原因」列表。 */
@@ -58,15 +68,26 @@ final class ErrorResponses {
         String reason = (ex instanceof ResponseStatusException rse && !code.isServerSide())
                 ? rse.getReason()
                 : null;
-        return build(status, code, reason);
+        return build(status, code, reason, null);
     }
 
     /** 组装响应；状态由调用方给，因为框架状态不一定等于错误码的默认状态。 */
-    private static ResponseEntity<ProblemDetail> build(HttpStatusCode status, ErrorCode code, String detail) {
+    private static ResponseEntity<ProblemDetail> build(HttpStatusCode status, ErrorCode code,
+                                                       String detail, Long retryAfterSeconds) {
         ProblemDetail body = ProblemDetail.forStatusAndDetail(status,
                 (detail == null || detail.isBlank()) ? code.message() : detail);
         body.setProperty("code", code.name());
-        return ResponseEntity.status(status).body(body);
+
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(status);
+        // RFC 6750：401 必须告诉客户端用哪种认证方案，否则标准客户端不知道该怎么补凭证
+        if (status.value() == 401) {
+            builder.header(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
+        }
+        // RFC 6585：429 应当带 Retry-After，客户端才知道退避多久
+        if (retryAfterSeconds != null && retryAfterSeconds > 0) {
+            builder.header(HttpHeaders.RETRY_AFTER, Long.toString(retryAfterSeconds));
+        }
+        return builder.body(body);
     }
 
     /**

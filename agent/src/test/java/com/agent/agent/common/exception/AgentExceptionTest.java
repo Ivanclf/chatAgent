@@ -2,6 +2,8 @@ package com.agent.agent.common.exception;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -28,7 +30,7 @@ class AgentExceptionTest {
     void blankDetailFallsBackToDefault() {
         assertThat(new AgentException(ErrorCode.LLM_TIMEOUT, "   ").getMessage())
                 .isEqualTo(ErrorCode.LLM_TIMEOUT.message());
-        assertThat(new AgentException(ErrorCode.LLM_TIMEOUT, null).getMessage())
+        assertThat(new AgentException(ErrorCode.LLM_TIMEOUT, (String) null).getMessage())
                 .isEqualTo(ErrorCode.LLM_TIMEOUT.message());
     }
 
@@ -41,6 +43,26 @@ class AgentExceptionTest {
         assertThat(ex.getCause()).isSameAs(upstream);
         assertThat(ex.getMessage()).doesNotContain("api.deepseek.com");
         assertThat(ex.getMessage()).isEqualTo(ErrorCode.LLM_UPSTREAM_ERROR.message());
+    }
+
+    @Test
+    void retryAfterIsCarriedAsWholeSeconds() {
+        AgentException ex = new AgentException(ErrorCode.AUTH_ACCOUNT_LOCKED, Duration.ofMinutes(15));
+
+        assertThat(ex.errorCode()).isEqualTo(ErrorCode.AUTH_ACCOUNT_LOCKED);
+        // 文案仍用默认值：带不带 Retry-After 不影响用户看到什么
+        assertThat(ex.getMessage()).isEqualTo(ErrorCode.AUTH_ACCOUNT_LOCKED.message());
+        assertThat(ex.retryAfterSeconds()).isEqualTo(900L);
+    }
+
+    @Test
+    void missingOrSubSecondRetryAfterIsDropped() {
+        // Retry-After 只认整秒；亚秒级间隔当头送出去没有意义（多数客户端会当成 0 立即重试）
+        assertThat(new AgentException(ErrorCode.AUTH_ACCOUNT_LOCKED).retryAfterSeconds()).isNull();
+        assertThat(new AgentException(ErrorCode.AUTH_ACCOUNT_LOCKED, (Duration) null).retryAfterSeconds()).isNull();
+        assertThat(new AgentException(ErrorCode.AUTH_ACCOUNT_LOCKED, Duration.ofMillis(500)).retryAfterSeconds())
+                .isNull();
+        assertThat(new AgentException(ErrorCode.AUTH_ACCOUNT_LOCKED, Duration.ZERO).retryAfterSeconds()).isNull();
     }
 
     @Test

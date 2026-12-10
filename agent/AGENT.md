@@ -2,8 +2,8 @@
 
 > 聊天 Agent 后端平台 · vibe coding 参考
 >
-> 状态：骨架已成形，M1 已完成。`domain` 三层（`user` / `model` / `tool`）与 `common/exception` 全部落地，均有单测。仍是空壳：`Api` / `Parser` 两族与两个工厂（业务逻辑为零）、`common/security`、`application`、`adapter/controller`、`adapter/data`、`adapter/mcp`。登录链路与对话均未实现。
-> 进度：**M0 已完成**（Java 21 + 依赖补全 + 基础档与 dev/prod 配置档 + `LlmConfig` 装配 `RestClient`；`/health` 可通）。对应 commit `4cd28c8`、`d6b5c6f`。
+> 状态：骨架已成形，**M2 已完成**。`domain` 三层（`user` / `model` / `tool`）、`common/exception`、认证链路（`application/login`、`adapter/controller`、`adapter/data`、`common/security`、CORS）全部落地，均有单测。仍是空壳：`Api` / `Parser` 两族与两个工厂（业务逻辑为零）、`adapter/mcp`；对话（M3）尚未实现。
+> 进度：**M0 / M1 / M2 已完成**（Java 21 + 依赖补全 + 基础档与 dev/prod 配置档 + `LlmConfig` 装配 `RestClient`；`/health` 可通；登录 / 刷新 / 登出 / `/auth/me` 与跨域预检可用）。M0/M1 对应 commit `4cd28c8`、`d6b5c6f`、`419c5a1`；M2 改动尚未提交。
 > 本文档只描述**做什么、放哪里、按什么规则写**。
 
 ---
@@ -86,26 +86,30 @@
 src/main/java/com/agent/agent/
 ├── AgentApplication.java                        ✓ 启动类
 │
-├── config/                                      ✓（仅 LLM 部分）
+├── config/                                      ✓（LLM + 认证 + CORS）
 │   ├── LlmConfig.java                           ✓ llmRestClient / llmStreamRestClient（RestClient + JdkClientHttpRequestFactory，超时按非流式/流式分开；JsonMapper 用 Boot 自动装配，不自己 new）
 │   ├── RedisConfig.java                         ✗ 连接工厂 + 启动建向量索引
 │   ├── McpClientConfig.java                     ✗ 装配 MCP sync client
-│   ├── AuthConfig.java                          ✗ 拦截器注册 + 免鉴权路径白名单
+│   ├── AuthConfig.java                          ✓ 拦截器注册 + 免鉴权路径白名单
+│   ├── CorsConfig.java                          ✓ 跨域来源白名单与预检（WebMvcConfigurer）
 │   └── properties/
 │       ├── LlmProperties.java                   ✓ llm.*
 │       ├── RagProperties.java                   ✗ rag.*
 │       ├── McpProperties.java                   ✗ mcp.*
-│       └── AuthProperties.java                  ✗ jwt.* / auth.*
+│       ├── AuthProperties.java                  ✓ auth.*（预置账号、锁定策略）
+│       ├── JwtProperties.java                   ✓ jwt.*（secret 长度校验、TTL）
+│       └── CorsProperties.java                  ✓ cors.*（来源白名单、预检缓存）
 │
 ├── adapter/
-│   ├── controller/                              ○
-│   │   ├── AuthController.java                  ✗ 登录 / 刷新 / 登出 / me（**无注册**）
+│   ├── controller/                              ✓
+│   │   ├── AuthController.java                  ✓ 登录 / 刷新 / 登出 / me（**无注册**）
 │   │   ├── ChatController.java                  ✗ POST /chat、SSE /chat/stream
 │   │   ├── ToolController.java                  ✗ 工具清单
 │   │   ├── KnowledgeController.java             ✗ 知识库上传/删除
-│   │   └── dto/                                 ○
-│   │       ├── LoginRequest.java                ✗
-│   │       ├── TokenResponse.java               ✗
+│   │   └── dto/                                 ✓
+│   │       ├── LoginRequest.java                ✓ username / password（@NotBlank）
+│   │       ├── TokenResponse.java               ✓ 令牌响应 + RefreshRequest（刷新/登出共用）
+│   │       ├── CurrentUserResponse.java         ✓ id / username / createdAt（不含密码哈希）
 │   │       ├── ChatRequest.java                 ✗
 │   │       ├── ChatResponse.java                ✗
 │   │       └── AgentEventDto.java               ✗
@@ -124,8 +128,10 @@ src/main/java/com/agent/agent/
 │   │       ├── AbstractParserImpl.java          ✓ **返回假值，需改抛异常**
 │   │       └── DocParserImpl.java               ✓ @Service，继承假值
 │   │
-│   ├── data/                                    ○
-│   │   ├── RedisUserStore.java                  ✗ 用户读写（实现 UserRepository），含 SETNX 建号
+│   ├── data/                                    ✓
+│   │   ├── RedisUserStore.java                  ✓ 用户读写（实现 UserRepository），含 SETNX 建号 + 失败回滚
+│   │   ├── RedisRefreshTokenStore.java          ✓ 刷新令牌（键存 SHA-256 摘要，GETDEL 一次性消费）
+│   │   ├── RedisLoginAttemptStore.java          ✓ 登录失败计数（Lua 原子 INCR + EXPIRE）
 │   │   ├── RedisVectorStore.java                ✗ FT.CREATE / FT.SEARCH
 │   │   └── RedisDocumentStore.java              ✗ 文档元数据
 │   │
@@ -133,11 +139,12 @@ src/main/java/com/agent/agent/
 │       ├── McpToolProvider.java                 ✗ tools/list → ToolRegistry
 │       └── McpToolInvoker.java                  ✗ tools/call + 白名单 + 审计
 │
-├── application/                                 ○
-│   ├── login/                                   ○ ★ 登录相关
-│   │   ├── LoginService.java                    ✗ 登录 / 刷新 / 登出用例
-│   │   ├── TokenService.java                    ✗ JWT 签发与校验
-│   │   └── BootstrapUserSeeder.java             ✗ 启动时按配置 SETNX 预置账号
+├── application/                                 ✓（login 已完成）
+│   ├── login/                                   ✓ ★ 登录相关
+│   │   ├── LoginService.java                    ✓ 登录 / 刷新 / 登出 / 当前用户用例
+│   │   ├── TokenService.java                    ✓ JWT 签发与校验、refresh 旋转
+│   │   ├── TokenPair.java                       ✓ access + refresh + expiresIn + userId
+│   │   └── BootstrapUserSeeder.java             ✓ 启动时按配置 SETNX 预置账号
 │   ├── ChatService.java                         ✗ ★ 唯一对话入口（无状态，入参是 messages[]）
 │   ├── react/
 │   │   └── ReActLoop.java                       ✗ 思考 → 工具 → 观察
@@ -148,7 +155,9 @@ src/main/java/com/agent/agent/
 ├── domain/
 │   ├── user/                                    ✓ ★ 登录相关
 │   │   ├── User.java                            ✓ record：id / username / passwordHash / createdAt，构造期校验并拒收明文
-│   │   └── UserRepository.java                  ✓ 端口：findById / findByUsername / createIfAbsent
+│   │   ├── UserRepository.java                  ✓ 端口：findById / findByUsername / createIfAbsent
+│   │   ├── RefreshTokenStore.java               ✓ 端口：save / consume（取走即删）/ revoke
+│   │   └── LoginAttemptStore.java               ✓ 端口：failureCount / recordFailure / clear
 │   ├── model/                                   ✓
 │   │   ├── Message.java                         ✓ role / content / reasoning / toolCalls / toolCallId，构造期校验角色配对
 │   │   ├── ToolCall.java                        ✓ id / name / arguments（不可变快照）
@@ -164,15 +173,16 @@ src/main/java/com/agent/agent/
     │   ├── ErrorCode.java                       ✓ 码名 + HTTP 状态 + 用户文案；AUTH_* / CHAT_* / TOOL_* / DOC_* …
     │   ├── AgentException.java                  ✓ 业务异常，detail 面向用户、cause 只进日志
     │   └── GlobalExceptionHandler.java          ✓ @RestControllerAdvice，异常 → ProblemDetail
-    └── security/                                ✗ 待建
-        ├── AuthInterceptor.java                 ✗ 校验 Bearer token，写入当前用户上下文
-        ├── UserContext.java                     ✗ ThreadLocal 持有 userId
-        └── PasswordHasher.java                  ✗ 封装 BCrypt
+    └── security/                                ✓
+        ├── AuthInterceptor.java                 ✓ 校验 Bearer token（OPTIONS 预检放行），写入当前用户上下文
+        ├── UserContext.java                     ✓ ThreadLocal 持有 userId，含异步/线程复用清理
+        └── PasswordHasher.java                  ✓ 封装 BCrypt（hash / matches）
 
 src/main/resources/
 ├── application.yml                              ✓ 公共项已补全（§9）
 ├── application-dev.yml                          ✓ 开发档：预置账号、调试日志（**被 .gitignore 忽略**，模板见 `application-dev.example.yml`）
 ├── application-prod.yml                         ✓ 生产档：密码走环境变量 `${ALICE_PASSWORD}`（同上，仅留 example）
+├── redis/login-attempt.lua                      ✓ 登录失败计数脚本（INCR + EXPIRE 原子执行）
 ├── prompts/                                     ○ system.md / react.md 待建
 
 根目录
@@ -255,9 +265,10 @@ src/main/resources/
 | 预置方式 | 启动时遍历 `auth.bootstrap-users`，对每个用户名执行 `SETNX user:name:{username}`：已存在则跳过，**不覆盖、不重置密码** |
 | 密码存储 | BCrypt（cost 10），在 seeder 里对配置中的明文现算哈希，配置不落库 |
 | 令牌 | JWT（HS256），`sub` = userId，`exp` = 15 分钟 |
-| 刷新 | refresh token（不透明随机串）存 Redis，7 天，登出即删 |
+| 刷新 | refresh token（不透明随机串）存 Redis，7 天，登出即删；**键是 SHA-256(令牌)**，Redis 内容泄露拿不到可用凭证 |
 | 传递 | `Authorization: Bearer <accessToken>`，**所有接口统一**，含 `/chat/stream` |
-| 免鉴权路径 | `/api/v1/auth/login`、`/api/v1/auth/refresh`、`/health`、`/actuator/**` |
+| 免鉴权路径 | `/api/v1/auth/login`、`/api/v1/auth/refresh`、`/api/v1/auth/logout`、`/health`、`/actuator/**`、`/error` |
+| 跨域预检 | `OPTIONS` 一律不鉴权（不带凭证、触达不到业务）；放行来源由 `cors.allowed-origins` 决定，见 §8 / §9 |
 | 用户存储 | **Redis**（`user:{id}`、`user:name:{username}`），不引入关系库 |
 
 > 用户存 Redis 是当前的简单选择：项目已依赖 Redis，不额外引数据库。若后续要复杂查询/多表关联，再迁 `spring-boot-starter-data-jpa`。
@@ -333,24 +344,6 @@ src/main/resources/
 
 ---
 
-## 6. 当前代码待修（P0）
-
-| # | 位置 | 问题 | 修法 |
-|---|---|---|---|
-| 1 | `AbstractParserImpl` | `canParse` 返回 `false`、`parse` 返回 `""`——**静默空结果**：上传任何文件都匹配不到，或拿到空文档入库且全程无异常 | 未实现方法抛 `UnsupportedOperationException` |
-| 2 | `ParserFactory` / `ApiFactory` | 只有 `Map` 字段，**无查找方法**，也不处理未命中 | 补 `get(...)`，未命中抛业务异常 |
-| 3 | `Api` | 0 方法，契约缺失；`DeepseekApiImpl` 注册了但无法被调用 | 先定契约再写实现 |
-| 4 | `ApiFactory` | `@Resource Map<String, Api>` 的键是 bean 名（`deepseekApiImpl`），不是 provider 名 | 用 `provider()` 建业务名索引 |
-| 5 | `AbstractApiImpl` | 空抽象类，未承载 `RestClient`，模板方法方法名不副实 | 公共逻辑下沉，子类只留 provider 差异 |
-| 6 | `application/login` | 目录为空，登录链路零实现（`domain/user` 已落地，端口可用了） | 按 §5.3 补齐 LoginService / TokenService / Seeder |
-| 7 | `application.yml` | 仍只有 `spring.application.name` | 按 §9 补全，并补 `-dev` / `-prod` 两个 profile |
-| 8 | `pom.xml` | 仍是 Java 17，无 Redis / MCP / JWT / BCrypt / validation / actuator 依赖 | 按 §9 补 |
-| 9 | 无 `config` | `RestClient`、`JsonMapper`、拦截器均未装配 | 先建 `LlmConfig`、`AuthConfig` |
-
-> 第 7、8、9 条已在 M0 修完（见 §10）；1–6 分属 M1–M7。
-
----
-
 ## 7. 核心能力
 
 ### 7.1 认证与用户
@@ -359,6 +352,7 @@ src/main/resources/
 - **用户不分级**：没有 role 字段，也没有管理员特权接口；`admin` 与普通账号的唯一差别是密码谁设的。
 - 新增用户 = 在 `application-dev.yml` / `application-prod.yml` 的 `auth.bootstrap-users` 里加一条，然后重启。重启对已存在账号无副作用（`SETNX`）。
 - 登录失败计数存 Redis，连续 5 次锁 15 分钟，防爆破。
+- 浏览器跨域走 CORS 白名单（`cors.allowed-origins`），默认只放行本机端口；`OPTIONS` 预检不鉴权，实际请求照常校验 Bearer。
 - 所有业务接口经 `AuthInterceptor`，从 `UserContext` 取 `userId`；**禁止**从请求参数里读 userId。
 - 知识库文档、RAG 分块、登录失败计数按 `userId` 隔离，键前缀带用户 id；会话历史不落后端（见 §7.5）。
 
@@ -411,13 +405,15 @@ src/main/resources/
 
 ## 8. REST API 与 SSE
 
-统一前缀 `/api/v1`。错误统一为 RFC 9457 `ProblemDetail`（形状与码表见 §5.6）。除 `/auth/login`、`/auth/refresh` 外，全部需要 `Authorization: Bearer <token>`。
+统一前缀 `/api/v1`。错误统一为 RFC 9457 `ProblemDetail`（形状与码表见 §5.6）。除 `/auth/login`、`/auth/refresh`、`/auth/logout` 外，全部需要 `Authorization: Bearer <token>`。
+
+**跨域**：浏览器跨域先发 `OPTIONS` 预检。预检不带凭证，由 `CorsConfig` 直接应答（来源白名单见 §9）；`AuthInterceptor` 对 `OPTIONS` 一律放行，避免预检被拦成 401、无 `Origin` 的 `OPTIONS` 被拦成 500。非预检请求仍逐个校验 Bearer；401 / 429 响应同样带 `Access-Control-Allow-Origin`，前端才读得到 `code` 与 `Retry-After`。
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
 | POST | `/auth/login` | 否 | 登录，返回 access + refresh |
 | POST | `/auth/refresh` | 否 | 用 refresh 换新 access |
-| POST | `/auth/logout` | 是 | 吊销 refresh token |
+| POST | `/auth/logout` | 否 | 吊销 refresh token；执行它只需要 refresh token，access 过期后客户端仍必须能登出 |
 | GET | `/auth/me` | 是 | 当前用户信息 |
 | POST | `/chat` | 是 | 同步对话（请求体带完整 `messages[]`） |
 | POST | `/chat/stream` | 是 | SSE 流式对话（同上） |
@@ -480,6 +476,8 @@ src/main/resources/
 | `auth.max-login-attempts` | 5 | |
 | `auth.lock-duration` | 15m | |
 | `auth.bootstrap-users[]` | 空 | **仅 profile 中配置**，见下 |
+| `cors.allowed-origins` | `http://localhost:[*]`、`http://127.0.0.1:[*]` | 浏览器跨域来源模式：`*` 通配主机、`[*]` 通配端口；空列表 = 不开放跨域 |
+| `cors.max-age` | 1h | 预检结果在浏览器里的缓存时长 |
 | `chat.max-messages` | 40 | 请求侧 `messages[]` 条数上限，超限拒绝 |
 | `chat.max-context-chars` | 100000 | 请求侧所有 `content` 合计字符上限 |
 | `llm.provider` | deepseek | 与 `Api.provider()` 对应 |
@@ -509,6 +507,8 @@ src/main/resources/
 
 `BootstrapUserSeeder` 对每条配置执行 `SETNX user:name:{username}`：成功则写入用户 Hash，失败则跳过并记 INFO 日志「已存在，跳过」。因此**改配置里的密码不会重置已有账号**——需要改密码时直接改 Redis 或删号后重启。
 
+**跨域来源**走环境变量 `CORS_ALLOWED_ORIGINS`（逗号分隔，如 `https://chat.example.com,https://admin.example.com`）覆盖 `cors.allowed-origins`；默认值只放行本机端口，够本地网页调试，生产不要把域名写进仓库。
+
 **pom 现状（M0 已补齐）**：已含 `validation`、`data-redis`、`actuator`、`configuration-processor`、`mcp:0.14.1`、`spring-security-crypto`、`java-jwt:4.4.0`、`poi-ooxml:5.4.1`（doc/docx 用）；`webmvc` 与 `webmvc-test` 未动；`java.version` = 21。
 
 ---
@@ -519,7 +519,7 @@ src/main/resources/
 |---|---|---|
 | M0 ✅ | pom 改 Java 21 + 补依赖、基础档与 `-dev`/`-prod` profile、删 `static`/`templates`、`LlmConfig` 装配 RestClient、首次 commit | 已验收：`./mvnw test` 通过，启动后 `GET /health` 返回 `{"status":"UP"}` |
 | M1 ✅ | `domain` 三包（`model` / `user` / `tool`）+ `common/exception`（`ErrorCode` / `AgentException` / `GlobalExceptionHandler`），均含单测 | 已验收：`./mvnw clean test` 全绿 |
-| M2 | 认证：`RedisUserStore`（含 SETNX）+ `BootstrapUserSeeder` + `LoginService` + `TokenService` + `AuthController` + `AuthInterceptor` | 启动预置账号可登录拿 token，带 token 访问受保护接口通过、无 token 被拒 |
+| M2 ✅ | 认证：`RedisUserStore`（含 SETNX）+ `BootstrapUserSeeder` + `LoginService` + `TokenService` + `AuthController` + `AuthInterceptor` + CORS | 已验收：启动预置账号可登录拿 token，带 token 访问受保护接口通过、无 token 被拒；`OPTIONS` 预检 200；`./mvnw test -Dredis.it=true` 全绿 |
 | M3 | 定 `Api` 契约 → `AbstractApiImpl` 通用逻辑 → `DeepseekApiImpl` 非流式 → `ChatService`（含 `messages[]` 校验）→ `POST /chat` | 带 token 的 curl 带历史消息能拿到回答；超限请求被拒 |
 | M4 | SSE 端点 + 虚拟线程 + `reasoning`/`content` 分流 | 思考流与答案流分离可见 |
 | M5 | `ReActLoop` + 首个本地 `Tool`（注册进 `ToolRegistry`） | 模型能自主调一个本地工具 |
@@ -531,18 +531,18 @@ src/main/resources/
 
 ## 11. 风险
 
-| # | 事项 |
-|---|---|
-| 1 | **Redis 必须有 query engine**（Redis Stack / Redis ≥ 8），否则 RAG 做不了 |
-| 2 | **Jackson 2 / 3 混用**：Boot 4 默认 Jackson 3（`tools.jackson`）；MCP SDK 0.14.1 依赖 Jackson 2（`com.fasterxml.jackson`）。手搓 LLM 解析统一注入 Jackson 3 的 `JsonMapper`，**禁止**自己 `new` Jackson 2 的 `ObjectMapper` |
-| 3 | 本机 Maven 镜像 `alimaven` 与 `~/.m2` 内 `_remote.repositories` 的 `central` 来源冲突，离线构建失败，需联网 `./mvnw -U` |
-| 4 | `RestTemplate` 自 Spring Framework 7.1 起已 `@Deprecated(forRemoval=true)`；本项目改用同源阻塞方案 **`RestClient`**（`exchange` 拿原始流，不引 Reactor） |
-| 5 | MCP SDK 本地可用版本 0.14.1，偏旧；升级需确认 `mcp-core` 同版本可得 |
-| 6 | **用户存 Redis 无事务、无关系约束**，并发建号靠 `SETNX` 保证唯一性，只覆盖"首次创建"场景 |
-| 7 | **改配置不会改密码**：`SETNX` 只建不改。运维改密码必须直接操作 Redis，否则会误以为重启生效 |
-| 8 | **JWT secret 一旦泄露等于全部账号失守**；多实例部署必须共享同一 secret，轮换需同时保留新旧两个 key 的校验窗口 |
-| 9 | `Parser` 端口签名含 `MultipartFile`，与 Spring MVC 绑定，无法脱离 MVC 复用——当前可接受 |
+| #  | 事项 |
+|----|---|
+| 1  | **Redis 必须有 query engine**（Redis Stack / Redis ≥ 8），否则 RAG 做不了 |
+| 2  | **Jackson 2 / 3 混用**：Boot 4 默认 Jackson 3（`tools.jackson`）；MCP SDK 0.14.1 依赖 Jackson 2（`com.fasterxml.jackson`）。手搓 LLM 解析统一注入 Jackson 3 的 `JsonMapper`，**禁止**自己 `new` Jackson 2 的 `ObjectMapper` |
+| 3  | 本机 Maven 镜像 `alimaven` 与 `~/.m2` 内 `_remote.repositories` 的 `central` 来源冲突，离线构建失败，需联网 `./mvnw -U` |
+| 4  | `RestTemplate` 自 Spring Framework 7.1 起已 `@Deprecated(forRemoval=true)`；本项目改用同源阻塞方案 **`RestClient`**（`exchange` 拿原始流，不引 Reactor） |
+| 5  | MCP SDK 本地可用版本 0.14.1，偏旧；升级需确认 `mcp-core` 同版本可得 |
+| 6  | **用户存 Redis 无事务、无关系约束**，并发建号靠 `SETNX` 保证唯一性，只覆盖"首次创建"场景 |
+| 7  | **改配置不会改密码**：`SETNX` 只建不改。运维改密码必须直接操作 Redis，否则会误以为重启生效 |
+| 8  | **JWT secret 一旦泄露等于全部账号失守**；多实例部署必须共享同一 secret，轮换需同时保留新旧两个 key 的校验窗口 |
+| 9  | `Parser` 端口签名含 `MultipartFile`，与 Spring MVC 绑定，无法脱离 MVC 复用——当前可接受 |
 | 10 | 包名 `com.agent.agent` 有 stutter；`adapter.api.Api` 存在包/类同名，`import` 时注意 |
-| 11 | `.gitignore` 第 1 行忽略了 `HELP.md`，建议移除 |
-| 12 | **上下文由客户端提供**：`messages[]` 可被伪造、裁剪或注入，服务端只校验形状与长度，无法保证历史真实性。别把「后端校验过 messages」误解成「历史可信」 |
-| 13 | **没有服务端历史**：换设备、清浏览器缓存即丢对话；服务端无法搜索、导出或用对话内容做审计。这是有意的取舍（§7.5），不是待修 bug |
+| 11 | **上下文由客户端提供**：`messages[]` 可被伪造、裁剪或注入，服务端只校验形状与长度，无法保证历史真实性。别把「后端校验过 messages」误解成「历史可信」 |
+| 12 | **没有服务端历史**：换设备、清浏览器缓存即丢对话；服务端无法搜索、导出或用对话内容做审计。这是有意的取舍（§7.5），不是待修 bug |
+| 13 | **CORS 白名单配成 `*` 等于任何网页都能拿用户的 token 调接口**：Bearer 令牌存在浏览器里，宽松的跨域配置会让恶意页面直接借用户的身份。生产只列真实域名，别用通配；CORS 也不是 CSRF 防护 |

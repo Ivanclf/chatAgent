@@ -42,6 +42,15 @@ auth:
   lock-duration: 15m
   bootstrap-users: []        # 只在 profile 里配置，见 application-*.example.yml
 
+# 浏览器跨域：默认只放行本机开发端口（[*] = 任意端口），同源部署可整段删掉。
+# 生产若前后端不同域，用环境变量 CORS_ALLOWED_ORIGINS 显式列出来源（逗号分隔），
+# 例如 CORS_ALLOWED_ORIGINS=https://chat.example.com
+cors:
+  allowed-origins:
+    - "http://localhost:[*]"
+    - "http://127.0.0.1:[*]"
+  max-age: 1h
+
 # 会话历史由客户端（网页 localStorage / App 本地文档）保存，后端无状态；
 # 这两个上限是服务端唯一的护栏：客户端传多少历史都由它兜住，超限直接拒绝。
 chat:

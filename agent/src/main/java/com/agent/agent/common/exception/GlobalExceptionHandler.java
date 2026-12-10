@@ -38,7 +38,7 @@ public class GlobalExceptionHandler {
         } else {
             log.warn("业务异常 {}：{}", code, ex.getMessage());
         }
-        return ErrorResponses.of(code, ex.getMessage());
+        return ErrorResponses.of(code, ex.getMessage(), ex.retryAfterSeconds());
     }
 
     /** {@code @Valid @RequestBody} 校验失败。 */

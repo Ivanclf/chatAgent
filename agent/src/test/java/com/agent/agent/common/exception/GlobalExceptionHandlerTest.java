@@ -2,6 +2,7 @@ package com.agent.agent.common.exception;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -9,6 +10,7 @@ import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 
+import java.time.Duration;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -38,6 +40,44 @@ class GlobalExceptionHandlerTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
         assertThat(response.getBody().getProperties()).containsEntry("code", "LLM_UPSTREAM_ERROR");
+    }
+
+    @Test
+    void unauthenticatedResponseCarriesBearerChallenge() {
+        // RFC 6750：401 要告诉客户端该用哪种方案补凭证
+        ResponseEntity<ProblemDetail> response =
+                handler.handleAgent(new AgentException(ErrorCode.AUTH_TOKEN_EXPIRED));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(response.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE)).isEqualTo("Bearer");
+    }
+
+    @Test
+    void nonAuthenticationErrorsDoNotAdvertiseBearer() {
+        ResponseEntity<ProblemDetail> response =
+                handler.handleAgent(new AgentException(ErrorCode.CHAT_MESSAGES_INVALID));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE)).isNull();
+    }
+
+    @Test
+    void lockedAccountCarriesRetryAfter() {
+        ResponseEntity<ProblemDetail> response = handler.handleAgent(
+                new AgentException(ErrorCode.AUTH_ACCOUNT_LOCKED, Duration.ofMinutes(15)));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(response.getHeaders().getFirst(HttpHeaders.RETRY_AFTER)).isEqualTo("900");
+        assertThat(response.getBody().getProperties()).containsEntry("code", "AUTH_ACCOUNT_LOCKED");
+    }
+
+    @Test
+    void rateLimitedWithoutDurationHasNoRetryAfter() {
+        // 没给退避时长时不凭空编一个：客户端看到头就会照着它退避
+        ResponseEntity<ProblemDetail> response =
+                handler.handleAgent(new AgentException(ErrorCode.AUTH_ACCOUNT_LOCKED));
+
+        assertThat(response.getHeaders().getFirst(HttpHeaders.RETRY_AFTER)).isNull();
     }
 
     @Test
