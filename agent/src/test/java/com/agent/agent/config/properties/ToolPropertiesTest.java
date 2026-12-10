@@ -14,10 +14,11 @@ class ToolPropertiesTest {
 
     @Test
     void defaultsWhenMissing() {
-        ToolProperties properties = new ToolProperties(null, null, null, null, null);
+        ToolProperties properties = new ToolProperties(null, null, null, null, null, null);
 
         assertThat(properties.allowedTools()).isEmpty();
         assertThat(properties.maxRounds()).isEqualTo(5);
+        assertThat(properties.maxCallsPerRound()).isEqualTo(4);
         assertThat(properties.callTimeout()).isEqualTo(Duration.ofSeconds(15));
         assertThat(properties.maxOutputChars()).isEqualTo(8_000);
 
@@ -31,17 +32,25 @@ class ToolPropertiesTest {
 
     @Test
     void nonPositiveValuesFallBackToDefaults() {
-        ToolProperties properties = new ToolProperties(null, 0, Duration.ZERO, -1, null);
+        ToolProperties properties = new ToolProperties(null, 0, 0, Duration.ZERO, -1, null);
 
         assertThat(properties.maxRounds()).isEqualTo(5);
+        assertThat(properties.maxCallsPerRound()).isEqualTo(4);
         assertThat(properties.callTimeout()).isEqualTo(Duration.ofSeconds(15));
         assertThat(properties.maxOutputChars()).isEqualTo(8_000);
     }
 
     @Test
+    void maxCallsPerRoundCanBeConfigured() {
+        ToolProperties properties = new ToolProperties(null, null, 2, null, null, null);
+
+        assertThat(properties.maxCallsPerRound()).isEqualTo(2);
+    }
+
+    @Test
     void blankNamesAreDroppedAndDuplicatesRemoved() {
         ToolProperties properties = new ToolProperties(
-                Arrays.asList(" run_command ", "", null, "run_command"), null, null, null,
+                Arrays.asList(" run_command ", "", null, "run_command"), null, null, null, null,
                 new ToolProperties.Shell(null, Arrays.asList(" ls ", "", null, "ls"), null, "utf8", null));
 
         assertThat(properties.allowedTools()).containsExactly("run_command");
@@ -52,8 +61,8 @@ class ToolPropertiesTest {
 
     @Test
     void emptyAllowedToolsMeansNoExtraRestriction() {
-        ToolProperties unrestricted = new ToolProperties(null, null, null, null, null);
-        ToolProperties restricted = new ToolProperties(List.of("run_command"), null, null, null, null);
+        ToolProperties unrestricted = new ToolProperties(null, null, null, null, null, null);
+        ToolProperties restricted = new ToolProperties(List.of("run_command"), null, null, null, null, null);
 
         assertThat(unrestricted.isToolAllowed("anything")).isTrue();
         assertThat(restricted.isToolAllowed("run_command")).isTrue();

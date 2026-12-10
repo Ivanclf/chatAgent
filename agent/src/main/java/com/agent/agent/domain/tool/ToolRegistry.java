@@ -23,6 +23,16 @@ public final class ToolRegistry {
     private final Map<String, Tool> tools = new ConcurrentHashMap<>();
 
     /**
+     * 工具名是否合法。
+     *
+     * <p>与 OpenAI function calling 的名字约束一致；{@link #register} 与 MCP 工具注册共用，
+     * 避免两处正则漂移。
+     */
+    public static boolean isValidName(String name) {
+        return name != null && NAME_PATTERN.matcher(name).matches();
+    }
+
+    /**
      * 注册工具。重名、名字非法、必填字段为空都会抛异常，属启动期配置错误。
      *
      * @param tool 待注册工具，不能为 null
@@ -32,7 +42,7 @@ public final class ToolRegistry {
     public void register(Tool tool) {
         Objects.requireNonNull(tool, "tool 不能为空");
         String name = tool.name();
-        if (name == null || !NAME_PATTERN.matcher(name).matches()) {
+        if (!isValidName(name)) {
             throw new IllegalArgumentException("工具名必须是 [A-Za-z0-9_-]{1,64}，实际为：" + name);
         }
         if (isBlank(tool.description())) {

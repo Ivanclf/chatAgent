@@ -97,6 +97,18 @@ class ToolExecutorTest {
     }
 
     @Test
+    void toolThatThrowsAgentExceptionKeepsItsCode() {
+        registry.register(tool("mcp_timeout", args -> {
+            throw new AgentException(ErrorCode.TOOL_TIMEOUT, "MCP 工具超时");
+        }));
+
+        // MCP 调用器已经翻译好的码不能被执行器再改写成 TOOL_CALL_FAILED
+        assertThatThrownBy(() -> executor.execute(call("mcp_timeout")))
+                .isInstanceOfSatisfying(AgentException.class,
+                        ex -> assertThat(ex.errorCode()).isEqualTo(ErrorCode.TOOL_TIMEOUT));
+    }
+
+    @Test
     void toolIgnoringInterruptBecomesToolTimeout() {
         registry.register(tool("stuck", args -> {
             try {
@@ -130,7 +142,7 @@ class ToolExecutorTest {
     void doesNotTruncateAnAlreadyTruncatedShellResultAgain(@TempDir Path workDir) {
         // ShellTool 与 ToolExecutor 用同一个 tool.max-output-chars。工具已经按上限截断并加了标注时，
         // 执行器不能再截一次：否则标注被切掉，报出的总字符数也变成「标注后的长度」。
-        ToolProperties properties = new ToolProperties(List.of(), 5, Duration.ofSeconds(10), 80,
+        ToolProperties properties = new ToolProperties(List.of(), 5, null, Duration.ofSeconds(10), 80,
                 new ToolProperties.Shell(true, List.of(javaExecutable()), workDir.toString(), "UTF-8", 2_000));
         ToolRegistry shellRegistry = new ToolRegistry();
         shellRegistry.register(new ShellTool(properties));
@@ -155,7 +167,7 @@ class ToolExecutorTest {
     }
 
     private static ToolProperties properties(List<String> allowedTools, int maxOutputChars) {
-        return new ToolProperties(allowedTools, 5, CALL_TIMEOUT, maxOutputChars, null);
+        return new ToolProperties(allowedTools, 5, null, CALL_TIMEOUT, maxOutputChars, null);
     }
 
     private static ToolCall call(String name) {

@@ -72,7 +72,7 @@ class ToolCallRoundTripTest {
             }
         };
 
-        ToolProperties properties = new ToolProperties(List.of(), 5, Duration.ofSeconds(5), 8_000, null);
+        ToolProperties properties = new ToolProperties(List.of(), 5, null, Duration.ofSeconds(5), 8_000, null);
         ToolRegistry registry = new ToolRegistry();
         registry.register(echoTool());
         tools = registry.list();

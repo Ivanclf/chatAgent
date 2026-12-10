@@ -78,8 +78,17 @@ public class ReActLoop {
 
             messages.add(Message.assistantCallingTools(
                     result.message().content(), calls, result.message().reasoning()));
-            for (ToolCall call : calls) {
-                ToolResult toolResult = toolExecutor.execute(call);
+            int maxCalls = properties.maxCallsPerRound();
+            if (calls.size() > maxCalls) {
+                log.warn("模型单轮要求 {} 个工具调用，超过上限 {}，超出部分不执行", calls.size(), maxCalls);
+            }
+            for (int i = 0; i < calls.size(); i++) {
+                ToolCall call = calls.get(i);
+                // 超出上限的调用不执行：单轮条数直接放大最坏耗时（N × 超时），必须封顶。
+                // 仍然回灌一条 role=tool 消息，让模型知道「为什么没执行」，而不是凭空消失。
+                ToolResult toolResult = (i < maxCalls)
+                        ? toolExecutor.execute(call)
+                        : ToolResult.error(callsPerRoundExceeded(maxCalls));
                 messages.add(Message.tool(call.id(), toolResult.content()));
             }
         }
@@ -144,19 +153,29 @@ public class ReActLoop {
 
             String roundReasoning = reasoning.isEmpty() ? null : reasoning.toString();
             messages.add(Message.assistantCallingTools(content.toString(), calls, roundReasoning));
+            int maxCalls = properties.maxCallsPerRound();
+            if (calls.size() > maxCalls) {
+                log.warn("模型单轮要求 {} 个工具调用，超过上限 {}，超出部分不执行", calls.size(), maxCalls);
+            }
             for (int i = 0; i < calls.size(); i++) {
                 ToolCall call = calls.get(i);
                 ToolResult toolResult;
-                try {
-                    toolResult = toolExecutor.execute(call);
-                } catch (AgentException e) {
-                    // 客户端已经看到 tool_call：本次与后续没执行的调用都要补一条错误结果，
-                    // 否则前端会留下永远转圈的「执行中」，直到 error 事件到达。
-                    for (int pending = i; pending < calls.size(); pending++) {
-                        sink.accept(new AgentEvent.ToolCallFinished(calls.get(pending).id(),
-                                ToolResult.error("工具调用失败，未完成：" + e.getMessage())));
+                if (i >= maxCalls) {
+                    // 不执行也要补 tool_result：这些 tool_call 已经推给客户端了，
+                    // 少了结果前端会一直显示「执行中」。
+                    toolResult = ToolResult.error(callsPerRoundExceeded(maxCalls));
+                } else {
+                    try {
+                        toolResult = toolExecutor.execute(call);
+                    } catch (AgentException e) {
+                        // 客户端已经看到 tool_call：本次与后续没执行的调用都要补一条错误结果，
+                        // 否则前端会留下永远转圈的「执行中」，直到 error 事件到达。
+                        for (int pending = i; pending < calls.size(); pending++) {
+                            sink.accept(new AgentEvent.ToolCallFinished(calls.get(pending).id(),
+                                    ToolResult.error("工具调用失败，未完成：" + e.getMessage())));
+                        }
+                        throw e;
                     }
-                    throw e;
                 }
                 sink.accept(new AgentEvent.ToolCallFinished(call.id(), toolResult));
                 messages.add(Message.tool(call.id(), toolResult.content()));
@@ -167,5 +186,10 @@ public class ReActLoop {
     private AgentException loopExceeded() {
         return new AgentException(ErrorCode.TOOL_LOOP_EXCEEDED,
                 "工具调用轮次超过上限（最多 " + properties.maxRounds() + " 轮）");
+    }
+
+    /** 单轮条数超限时回给模型的说明：不执行，但要让模型知道下一步该收窄。 */
+    private static String callsPerRoundExceeded(int maxCalls) {
+        return "单轮工具调用超过上限（最多 " + maxCalls + " 个），本条未执行";
     }
 }

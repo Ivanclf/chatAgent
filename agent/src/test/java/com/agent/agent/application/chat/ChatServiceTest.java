@@ -55,7 +55,7 @@ class ChatServiceTest {
 
     private ChatService newService(String prompt) {
         return new ChatService(new ChatProperties(MAX_MESSAGES, MAX_CHARS), provider(prompt),
-                registry, new ToolProperties(null, null, null, null, null), reactLoop);
+                registry, new ToolProperties(null, null, null, null, null, null), reactLoop);
     }
 
     /** 提示词固定成内联文本，避免单测去读 classpath 上的模板文件。 */
@@ -179,7 +179,7 @@ class ChatServiceTest {
         registry.register(tool("other"));
         ChatService restricted = new ChatService(
                 new ChatProperties(MAX_MESSAGES, MAX_CHARS), provider(""), registry,
-                new ToolProperties(List.of("run_command"), null, null, null, null), reactLoop);
+                new ToolProperties(List.of("run_command"), null, null, null, null, null), reactLoop);
 
         ChatCommand command = restricted.prepare(List.of(Message.user("hi")));
 

@@ -25,6 +25,16 @@ public interface Tool {
     String parametersSchema();
 
     /**
+     * 工具来源，只用于审计日志与 {@code GET /tools} 的诊断展示。
+     *
+     * <p>不参与注册键：注册键始终是 {@link #name()}。本地工具用默认值 {@code local}；
+     * MCP 工具返回 {@code mcp:<server>}，这样审计日志一眼能看出是哪条链路在跑。
+     */
+    default String source() {
+        return "local";
+    }
+
+    /**
      * 执行工具。
      *
      * @param arguments 已解析的参数，键为参数名；无参数时为空 Map

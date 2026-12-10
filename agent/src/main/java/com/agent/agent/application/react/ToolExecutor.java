@@ -80,21 +80,26 @@ public class ToolExecutor {
         Objects.requireNonNull(call, "ToolCall 不能为空");
 
         String userId = UserContext.currentUserId().orElse("unknown");
+        // 查一次表：日志里要带工具来源（local / mcp:xxx），但白名单与「不存在」的判断仍归 invoke
+        Tool tool = registry.contains(call.name()) ? registry.get(call.name()) : null;
+        String source = (tool == null) ? "unknown" : String.valueOf(tool.source());
         long startedAt = System.nanoTime();
         try {
-            ToolResult result = invoke(call);
-            log.info("工具调用完成：user={}, tool={}, args={}, isError={}, {}ms",
-                    userId, call.name(), abbreviate(call.arguments()), result.isError(), elapsedMillis(startedAt));
+            ToolResult result = invoke(call, tool);
+            log.info("工具调用完成：user={}, tool={}, source={}, args={}, isError={}, {}ms",
+                    userId, call.name(), source, abbreviate(call.arguments()),
+                    result.isError(), elapsedMillis(startedAt));
             return truncate(result);
         } catch (AgentException e) {
-            log.warn("工具调用失败：user={}, tool={}, args={}, code={}, {}ms",
-                    userId, call.name(), abbreviate(call.arguments()), e.errorCode(), elapsedMillis(startedAt));
+            log.warn("工具调用失败：user={}, tool={}, source={}, args={}, code={}, {}ms",
+                    userId, call.name(), source, abbreviate(call.arguments()),
+                    e.errorCode(), elapsedMillis(startedAt));
             throw e;
         }
     }
 
-    private ToolResult invoke(ToolCall call) {
-        if (!registry.contains(call.name())) {
+    private ToolResult invoke(ToolCall call, Tool tool) {
+        if (tool == null) {
             // 模型编了个不存在的工具名：这是观察结果，不是服务端故障，让它换个工具再试
             return ToolResult.error("工具不存在：" + call.name());
         }
@@ -102,7 +107,6 @@ public class ToolExecutor {
             return ToolResult.error("工具不在允许清单内：" + call.name());
         }
 
-        Tool tool = registry.get(call.name());
         Future<ToolResult> future = executor.submit(() -> tool.invoke(call.arguments()));
         long waitMillis = properties.callTimeout().plus(TIMEOUT_GRACE).toMillis();
         try {
@@ -116,7 +120,11 @@ public class ToolExecutor {
             Thread.currentThread().interrupt();
             throw new AgentException(ErrorCode.TOOL_CALL_FAILED, "工具调用被中断", e);
         } catch (ExecutionException e) {
-            // 工具自己抛了异常（代码 bug 或依赖不可用），模型改不了，按服务端错误收场
+            // 工具自己抛了异常。MCP 调用器会抛出带码的 AgentException（如 TOOL_TIMEOUT），
+            // 原样上抛保住码；其它异常（代码 bug 或依赖不可用）才按服务端错误收场。
+            if (e.getCause() instanceof AgentException agentException) {
+                throw agentException;
+            }
             throw new AgentException(ErrorCode.TOOL_CALL_FAILED,
                     "工具 " + call.name() + " 执行失败", e.getCause());
         }

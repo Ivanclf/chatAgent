@@ -38,7 +38,7 @@ public class ToolController {
     @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
     public List<ToolInfoResponse> list() {
         return registry.list().stream()
-                .map(tool -> new ToolInfoResponse(tool.name(), tool.description(), schemaOf(tool)))
+                .map(tool -> new ToolInfoResponse(tool.name(), tool.description(), schemaOf(tool), tool.source()))
                 .toList();
     }
 

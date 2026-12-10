@@ -2,7 +2,7 @@
 
 > 自建的聊天 Agent 后端：把订阅的 API Key 变成你自己的 AI 服务，本地网页和手机 App 直接调用。
 
-**状态：M5 已完成** —— 依赖与配置、dev/prod profile、LLM 出站客户端（`RestClient`）、领域模型与错误码体系均已就绪；**登录 / 刷新 / 登出 / 当前用户**、**同步对话 `POST /api/v1/chat`**、**流式对话 `POST /api/v1/chat/stream`**（SSE，思考链与答案分流）与**本地终端工具**（ReAct 循环，白名单 + 默认关闭）均已可用，服务端 system prompt 与 SSE 心跳也已落地，除白名单接口外都要求 Bearer 令牌，浏览器跨域预检也已放行。进度见[路线图](#路线图)。
+**状态：M6 已完成** —— 依赖与配置、dev/prod profile、LLM 出站客户端（`RestClient`）、领域模型与错误码体系均已就绪；**登录 / 刷新 / 登出 / 当前用户**、**同步对话 `POST /api/v1/chat`**、**流式对话 `POST /api/v1/chat/stream`**（SSE，思考链与答案分流）、**本地终端工具**（ReAct 循环，白名单 + 默认关闭）与 **MCP 外部工具接入**（stdio / http，启动时注册、双层白名单 + 审计）均已可用，服务端 system prompt 与 SSE 心跳也已落地，除白名单接口外都要求 Bearer 令牌，浏览器跨域预检也已放行。进度见[路线图](#路线图)。
 
 ---
 
@@ -35,11 +35,11 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 | 深度思考 | 模型支持时透出思维链（reasoning content），前端可折叠展示（已可用） |
 | 流式对话 | `POST /api/v1/chat/stream`，SSE 逐片返回，思考过程与最终答案分开推送（已可用） |
 | 本地终端工具 | 模型可按白名单调用本机命令（`run_command`），结果回灌后继续回答；**默认关闭**（已可用，M5） |
-| MCP 工具 | 接入 MCP 协议的外部工具/资源，让模型能查文件、访问接口（**M6，未实现**） |
+| MCP 工具 | 接入 MCP server 的 `tools`，支持 stdio / http；启动时注册，与本地工具共用白名单、超时、截断与审计（**M6，已可用**） |
 | 知识库 RAG | 上传文档，向量存 Redis，回答时自动引用原文（**M7，未实现**） |
 | 多轮对话 | 上下文由客户端随请求上传，服务端按 `chat.max-messages` / `chat.max-context-chars` 兜底 |
 
-> 带「未实现」标注的两项属后续里程碑（M6 / M7）；其余能力在 M5 已可用。本地终端工具默认关闭，详见[路线图](#路线图)。
+> MCP 已可用；知识库 RAG 属 M7，标注「未实现」。本地终端工具默认关闭，MCP 工具默认不启用（`mcp.servers` 为空），详见[路线图](#路线图)。
 
 ## 它不是什么
 
@@ -88,7 +88,7 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 | M3 | 同步对话 `POST /chat`（请求带 `messages[]` 历史） | ✅ 已完成 |
 | M4 | SSE 流式 + 思维链分流 | ✅ 已完成 |
 | M5 | ReAct 循环 + 本地终端工具（`run_command`） | ✅ 已完成 |
-| M6 | MCP 外部工具接入 | ⬜ 未开始 |
+| M6 | MCP 外部工具接入（stdio / http，白名单 + 审计） | ✅ 已完成 |
 | M7 | 文档解析 + RAG（Redis 向量） | ⬜ 未开始 |
 | M8 | 限流 + 上下文限额调优（不做服务端会话存储） | ⬜ 未开始 |
 
@@ -104,11 +104,17 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 
 > **M5 验收（已通过，2026-12-10）**：真实 DeepSeek key 下，模型自主发起 `run_command`，SSE 按 `tool_call` → `tool_result` → `content` → `done` 输出，最终回答基于命令结果；关闭 `tool.shell.enabled` 时 `tools` 为空、模型不会尝试调用；白名单外或带 shell 元字符的命令返回 `isError=true` 让模型自愈；超时与轮次超限（`TOOL_LOOP_EXCEEDED`）都有确定行为。真实冒烟还发现 thinking 模式下带 `tool_calls` 的 assistant 消息必须回传 `reasoning_content`（否则第二轮 400），已修并加回归测试。同日复核补了 4 项对抗性测试，修掉流式正文未回放、工具失败后 `tool_call` 悬空、终端输出被二次截断三处问题；`./mvnw test` 341 项全绿（10 项 Redis 集成测试跳过）。
 
+> **M6 验收（已通过，2026-12-10）**：用 `@modelcontextprotocol/server-filesystem` 1.0.0（真实 stdio）+ 本地假上游触发 `list_directory`：
+> `/tools` 返回 `list_directory@mcp:filesystem`；`POST /chat` 返回基于目录内容的最终答案；`POST /chat/stream` 按 `tool_call` → `tool_result` → `content` → `done` 输出，中文无乱码；审计日志带 `user` 与 `source=mcp:filesystem`；关闭服务后无残留 node 进程。
+> 自动化补充：`McpStdioIntegrationTest`（`-Dmcp.it=true`）用独立 JVM 的 fixture server 覆盖注册、调用、`isError`、截断、图片占位、显式 env 透传、真实杀子进程后的有界失败与子进程退出；`McpHttpIntegrationTest` 用嵌入式 Tomcat 起真实 Streamable HTTP server，覆盖 `initialize`、`tools/list`、自定义 header 与 `tools/call`。
+> `./mvnw test` 406 项全绿（14 项跳过：10 项 Redis + 3 项 stdio MCP + 1 项 HTTP MCP）；`./mvnw test -Dmcp.it=true` 406 项全绿（10 项 Redis 跳过）。
+> 注：MCP SDK 0.14.1 在 stdio 子进程被杀后，Windows 实测是在 `tool.call-timeout` 后返回 `TOOL_TIMEOUT`；其他平台/SDK 版本也可能立即抛 `TOOL_CALL_FAILED`。两者都属有界失败，不会无限挂起。
+
 ---
 
 ## 快速开始
 
-> ⚠️ 目前 M5 已完成：登录、刷新、登出、`/auth/me`、**同步对话 `POST /chat`**、**流式对话 `POST /chat/stream`** 与 `GET /tools` 都已可用。本地终端工具**默认关闭**；在配置里打开 `tool.shell.enabled` 并显式列出 `allowed-commands` 后，模型即可调用。`/knowledge/**`（M7）仍为 404。
+> ⚠️ 目前 M6 已完成：登录、刷新、登出、`/auth/me`、**同步对话 `POST /chat`**、**流式对话 `POST /chat/stream`** 与 `GET /tools` 都已可用。本地终端工具**默认关闭**；在配置里打开 `tool.shell.enabled` 并显式列出 `allowed-commands` 后，模型即可调用。MCP 工具默认不启用（`mcp.servers` 为空），配置后启动即注册，示例见 [AGENT.md §9](agent/AGENT.md)。`/knowledge/**`（M7）仍为 404。
 
 ### 前置
 
@@ -209,7 +215,7 @@ curl -N -X POST http://localhost:8080/api/v1/chat/stream \
 | GET | `/auth/me` | 是 | 当前用户 |
 | POST | `/chat` | 是 | 同步对话（请求体带完整 `messages[]`）。**已实现** |
 | POST | `/chat/stream` | 是 | SSE 流式对话（同上）。**已实现** |
-| GET | `/tools` | 是 | 可用工具清单。**已实现（M5）** |
+| GET | `/tools` | 是 | 可用工具清单（本地 + MCP）。本地 `source=local`，MCP `source=mcp:<server>` |
 | POST | `/knowledge/documents` | 是 | 上传文档入库。**M7，未实现** |
 | GET | `/knowledge/documents` | 是 | 文档列表。**M7，未实现** |
 | DELETE | `/knowledge/documents/{id}` | 是 | 删除文档。**M7，未实现** |
@@ -217,7 +223,7 @@ curl -N -X POST http://localhost:8080/api/v1/chat/stream \
 
 > 标了「未实现」的 3 条知识库路径当前调用返回 404 `RESOURCE_NOT_FOUND`。
 
-SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）、`done`（正常结束）、`error`（出错结束，与 `done` 互斥）。`tool_call` / `tool_result` 由 M5 的 ReAct 循环在工具执行前后各发一条；`citation` 属 M7，尚未发出。另外会定时收到 `:ping` 注释帧（心跳，防代理掐空闲连接），按 SSE 规范客户端应忽略。
+SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）、`done`（正常结束）、`error`（出错结束，与 `done` 互斥）。`tool_call` / `tool_result` 由 ReAct 循环在工具执行前后各发一条（本地工具 M5 起、MCP 工具 M6 起）；`citation` 属 M7，尚未发出。另外会定时收到 `:ping` 注释帧（心跳，防代理掐空闲连接），按 SSE 规范客户端应忽略。
 
 > **没有 `/sessions` 接口**：会话与历史归客户端所有（网页 `localStorage` / App 本地文档），后端不留副本。请求侧长度由 `chat.max-messages`（默认 40）与 `chat.max-context-chars`（默认 100000）兜底，超限直接拒绝，不静默截断。
 >
@@ -242,7 +248,9 @@ SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）�
 - `chat.max-messages` / `chat.max-context-chars`：请求侧条数与字符上限；
 - `chat.stream.heartbeat`：SSE 心跳注释帧间隔（默认 15s，`0` 关闭）；
 - `llm.thinking.enabled` / `llm.thinking.reasoning-effort`：是否让模型思考、思考强度（`low` / `medium` / `high` / `max`，默认 `medium`）。关闭时请求带 `reasoning_effort=none` 显式关闭思考；
-- `prompt.system` / `prompt.file`：服务端 system prompt 的来源。`prompt.system` 非空时优先，否则读 `prompt.file`（默认 `classpath:prompts/system.md`）；两者都留空就不发 `system` 消息。客户端自己传 `system` 会被拒，无法覆盖。
+- `prompt.system` / `prompt.file`：服务端 system prompt 的来源。`prompt.system` 非空时优先，否则读 `prompt.file`（默认 `classpath:prompts/system.md`）；两者都留空就不发 `system` 消息。客户端自己传 `system` 会被拒，无法覆盖；
+- `mcp.enabled` / `mcp.servers[]` / `mcp.allowed-tools` / `mcp.fail-fast` / `mcp.init-timeout`：MCP 外部工具。`servers` 为空 = 不注册任何 MCP 工具；stdio 的 `command` 在 Windows 上要写 `npx.cmd`，完整字段见 AGENT §9；
+- `tool.max-calls-per-round`：单轮工具调用条数上限（默认 4），超出部分不执行并回错误结果。
 
 profile 相关：
 
@@ -273,6 +281,7 @@ profile 相关：
 
 - `JWT_SECRET` 只走环境变量；`LLM_API_KEY` 在 prod 只走环境变量，dev 可写进被忽略的 `application-dev.yml`，两者都不要提交到仓库；
 - **`application-dev.yml` 里如果写了明文测试密码，不要提交到公开仓库**，或直接改用环境变量；
+- **MCP server 是外部信任边界**：stdio 是本地任意进程，http 是远端服务，只接可信 server；`mcp.allowed-tools` 生产环境用显式白名单。stdio 子进程只继承 `PATH` 等运行必需的环境变量，`LLM_API_KEY` / `JWT_SECRET` 不会传给子进程；
 - `JWT_SECRET` 一旦更换，所有已签发 token 立即失效，用户需重新登录；
 - 建议给模型 API Key 设置消费上限，异常时能及时止损；
 - 登录失败次数有锁定保护（默认 5 次锁 15 分钟），可调。
@@ -300,13 +309,14 @@ agent/
 
 ## 技术栈
 
-Java 21 · Spring Boot 4.2.0 · Spring MVC · 手写 RestClient · SSE（`SseEmitter` + 虚拟线程）· JWT（java-jwt）· BCrypt · Redis · MCP Java SDK（Redis 向量检索与 MCP 依赖已引入，分别由 M7 / M6 使用）
+Java 21 · Spring Boot 4.2.0 · Spring MVC · 手写 RestClient · SSE（`SseEmitter` + 虚拟线程）· JWT（java-jwt）· BCrypt · Redis · MCP Java SDK 0.14.1（M6：stdio / Streamable HTTP；Redis 向量检索由 M7 使用）
 
 ---
 
 ## 文档
 
 - [AGENT.md](agent/AGENT.md) —— 架构设计、目录职责、接口契约、开发里程碑与编码规范
+- [M6-PLAN.md](agent/M6-PLAN.md) —— M6 执行计划、关键决策与验收记录
 
 ---
 

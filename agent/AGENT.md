@@ -2,8 +2,8 @@
 
 > 聊天 Agent 后端平台 · vibe coding 参考
 >
-> 状态：**M4 已完成并提交；M5 已完成（代码未提交）**。`domain` 三层、`common/exception`、认证链路（`application/login`、`adapter/controller`、`adapter/data`、`common/security`、CORS）与对话链路（`application/chat`、`adapter/api`、`POST /chat`、`POST /chat/stream`）全部落地，均有单测。M4 之后又补了**服务端 system prompt**（`prompts/system.md` 模板 + 可配置覆盖）、**SSE 心跳**（注释帧）与 **`llm.thinking.*` 请求接线**。M5 全链路已通：`ToolRegistry`、`GET /tools`、`run_command`、`ToolExecutor`、`ReActLoop`，以及模型侧的 `tools` / `tool_calls` 协议。仍未实现：`Parser` 族与工厂（返回假值，业务逻辑为零）、`adapter/mcp`；M6+ 未开始。
-> 进度：**M0 / M1 / M2 / M3 / M4 / M5 已完成**。commit 对应：M0 = `4cd28c8`、`d6b5c6f`；M1 = `19cf76c`、`419c5a1`；M2 = `d977c6c`；M3 = `15d2cbf`；M4 = `5d237b8`；**M5 未提交**。
+> 状态：**M4 已完成并提交；M5 已完成（提交 `eaf1b35`，提交信息写的是 m4）；M6 已完成（2026-12-10，未提交）**。`domain` 三层、`common/exception`、认证链路（`application/login`、`adapter/controller`、`adapter/data`、`common/security`、CORS）与对话链路（`application/chat`、`adapter/api`、`POST /chat`、`POST /chat/stream`）全部落地，均有单测。M4 之后又补了**服务端 system prompt**（`prompts/system.md` 模板 + 可配置覆盖）、**SSE 心跳**（注释帧）与 **`llm.thinking.*` 请求接线**。M5 全链路已通：`ToolRegistry`、`GET /tools`、`run_command`、`ToolExecutor`、`ReActLoop`，以及模型侧的 `tools` / `tool_calls` 协议。M6 已通：**MCP 外部工具接入**（stdio / Streamable HTTP、启动注册、双层白名单、超时/截断/审计、stdio 环境隔离）。仍未实现：`Parser` 族与工厂（返回假值，业务逻辑为零）、`adapter/rag`（M7）。
+> 进度：**M0 / M1 / M2 / M3 / M4 / M5 / M6 已完成**。commit 对应：M0 = `4cd28c8`、`d6b5c6f`；M1 = `19cf76c`、`419c5a1`；M2 = `d977c6c`；M3 = `15d2cbf`；M4 = `5d237b8`；M5 = `eaf1b35`（提交信息写的是 m4）；**M6 已完成（未提交）**。
 > 本文档只描述**做什么、放哪里、按什么规则写**。
 
 ---
@@ -92,7 +92,7 @@ src/main/java/com/agent/agent/
 │   ├── StreamConfig.java                        ✓ chatStreamExecutor：一连接一虚拟线程
 │   ├── ToolConfig.java                          ✓（M5）ToolRegistry Bean + 按开关注册本地工具
 │   ├── RedisConfig.java                         ✗ 连接工厂 + 启动建向量索引
-│   ├── McpClientConfig.java                     ✗ 装配 MCP sync client
+│   ├── McpClientConfig.java                     ✓（M6-2）MCP 客户端 / 映射器 / 调用器 Bean；连接/注册归 McpToolProvider
 │   ├── AuthConfig.java                          ✓ 拦截器注册 + 免鉴权路径白名单
 │   ├── CorsConfig.java                          ✓ 跨域来源白名单与预检（WebMvcConfigurer）
 │   └── properties/
@@ -100,9 +100,10 @@ src/main/java/com/agent/agent/
 │       ├── ChatProperties.java                  ✓ chat.*（条数 / 字符上限）
 │       ├── SseProperties.java                   ✓ chat.stream.heartbeat（SSE 心跳间隔）
 │       ├── PromptProperties.java                ✓ prompt.system / prompt.file（服务端提示词来源）
-│       ├── ToolProperties.java                  ✓（M5）tool.*（轮次 / 超时 / 输出上限 / shell 白名单）
+│       ├── ToolProperties.java                  ✓（M5）tool.*（轮次 / 单轮条数 / 超时 / 输出上限 / shell 白名单）
 │       ├── RagProperties.java                   ✗ rag.*
-│       ├── McpProperties.java                   ✗ mcp.*
+│       ├── McpProperties.java                   ✓（M6-1）mcp.*（启动期校验 + env/headers 打码）
+│       ├── McpServerTransport.java              ✓（M6-1）stdio / http
 │       ├── AuthProperties.java                  ✓ auth.*（预置账号、锁定策略）
 │       ├── JwtProperties.java                   ✓ jwt.*（secret 长度校验、TTL）
 │       └── CorsProperties.java                  ✓ cors.*（来源白名单、预检缓存）
@@ -150,9 +151,16 @@ src/main/java/com/agent/agent/
 │   │   ├── RedisVectorStore.java                ✗ FT.CREATE / FT.SEARCH
 │   │   └── RedisDocumentStore.java              ✗ 文档元数据
 │   │
-│   └── mcp/                                     ○
-│       ├── McpToolProvider.java                 ✗ tools/list → ToolRegistry
-│       └── McpToolInvoker.java                  ✗ tools/call + 白名单 + 审计
+│   └── mcp/                                     ✓（M6）
+│       ├── McpClientFactory.java                ✓ Server → 未初始化 McpSyncClient（测试替身点）
+│       ├── SdkMcpClientFactory.java             ✓ stdio / http transport、超时、stderr 消费
+│       ├── ConfinedStdioClientTransport.java    ✓ stdio 子进程环境变量白名单
+│       ├── McpSchemaMapper.java                 ✓ McpSchema.Tool → 名字 / 描述 / schema 原文
+│       ├── McpToolInfo.java                     ✓ 注册前的工具元数据
+│       ├── McpResultMapper.java                 ✓ CallToolResult → ToolResult（图片/二进制只占位）
+│       ├── McpTool.java                         ✓ Tool 包装（原名、source=mcp:<server>）
+│       ├── McpToolProvider.java                 ✓ tools/list → ToolRegistry、白名单、关闭
+│       └── McpToolInvoker.java                  ✓ tools/call、异常 → isError / ErrorCode
 │
 ├── application/                                 ✓（login / chat 已完成：M2 / M3 / M4）
 │   ├── login/                                   ✓ ★ 登录相关
@@ -168,8 +176,8 @@ src/main/java/com/agent/agent/
 │   │   ├── SystemPromptProvider.java            ✓ prompt.system 优先，否则读 prompts/system.md；都没有就不发 system
 │   │   └── StreamAbortedException.java          ✓ 下游已断开，读循环必须停
 │   ├── react/                                   ✓（M5）★ 推理循环
-│   │   ├── ReActLoop.java                       ✓ 思考 → 工具 → 观察，轮次上限；done 只发一次
-│   │   ├── ToolExecutor.java                    ✓ 工具名白名单 / 超时（含宽限）/ 截断 / 审计日志
+│   │   ├── ReActLoop.java                       ✓ 思考 → 工具 → 观察，轮次 / 单轮条数上限；done 只发一次
+│   │   ├── ToolExecutor.java                    ✓ 工具名白名单 / 超时（含宽限）/ 截断 / 审计日志（带 source）
 │   └── rag/
 │       ├── IngestionService.java                ✗ 解析 → 切分 → 向量化 → 入库
 │       └── RetrievalService.java                ✗ KNN 召回 → 拼提示词
@@ -187,8 +195,8 @@ src/main/java/com/agent/agent/
 │   │   ├── AgentEvent.java                      ✓ sealed：7 种流式事件，对应 §8 的 SSE 事件名
 │   │   └── Document.java                        ✓ id / userId / fileName / size / createdAt（仅元数据）
 │   ├── tool/                                    ✓
-│   │   ├── Tool.java                            ✓ 端口：name / description / parametersSchema / invoke
-│   │   └── ToolRegistry.java                    ✓ 注册（重名即炸）/ get（未命中抛）/ list（按名字排序）
+│   │   ├── Tool.java                            ✓ 端口：name / description / parametersSchema / invoke / source（审计用）
+│   │   └── ToolRegistry.java                    ✓ 注册（重名即炸）/ get（未命中抛）/ list（按名字排序）/ isValidName
 │
 └── common/
     ├── exception/                               ✓
@@ -312,7 +320,7 @@ src/main/resources/
 
 | 类型 | 现状 | 职责 |
 |---|---|---|
-| `Tool` | ✓ 4 方法 | 端口：`name` / `description` / `parametersSchema` / `invoke(Map)`。本地工具（M5）与 MCP 工具（M6）**共用同一接口** |
+| `Tool` | ✓ 5 方法 | 端口：`name` / `description` / `parametersSchema` / `invoke(Map)` + `source()`（审计与 `/tools` 展示，默认 `local`）。本地工具（M5）与 MCP 工具（M6）**共用同一接口** |
 | `ToolRegistry` | ✓ 注册 + 查找 | domain 具体类：`register` 校验名字与必填项、重名抛 `IllegalStateException`；`get` 未命中抛 `IllegalArgumentException`；`list()` 按名字排序、不可修改 |
 | `ToolResult` | ✓ `domain/model` | `content` + `isError`，配套 `ok()` / `error()`。**工具跑完了但报错**用 `isError = true`；**调用压根没发生**（超时、依赖不可用）才抛异常 |
 
@@ -408,11 +416,14 @@ src/main/resources/
 
 ### 7.3 MCP
 
-- 传输：`stdio`（本地子进程）、`http`（远程）。
-- 启动时 `tools/list` → 包装成 `Tool` → 注册进 `ToolRegistry`。
-- **注册入口唯一**：都走 `ToolRegistry.register`；两个 server 撞名会在启动期抛异常，不静默覆盖。
+- 传输：`stdio`（本地子进程）、`http`（Streamable HTTP）；旧版 SSE 不在 M6 范围。
+- 启动时 `tools/list`（按 cursor 分页拉全）→ 包装成 `Tool` → 注册进 `ToolRegistry`。
+- **注册入口唯一**：都走 `ToolRegistry.register`；两个 server 撞名会在启动期抛异常，不静默覆盖。工具名不合法（不匹配 `[A-Za-z0-9_-]{1,64}`）跳过并 WARN，不让第三方工具名把服务卡住。
 - 用 SDK 的 **sync** 客户端，保持全链路阻塞风格。
-- **安全底线**：工具白名单（未显式允许不注册）、单次调用超时 30s、返回体大小上限、每次调用写审计日志（含 `userId`）。
+- **安全底线**：`mcp.allowed-tools` 注册期白名单（未显式允许不注册）、单次调用受 `tool.call-timeout`（默认 15s，执行器再加 2s 宽限）、输出由 `ToolExecutor` 统一截断、每次调用写审计日志（含 `userId` 与 `source=mcp:<server>`）；stdio 子进程只继承运行必需的环境变量（§11 #28）。
+- **生命周期**：`McpToolProvider` 在 `SmartInitializingSingleton` 阶段连接并注册，早于 Web 端口开放；`mcp.fail-fast=false` 时跳过起不来的 server，撞名始终失败；`@PreDestroy` 关闭 client 与子进程。
+
+> 现状（2026-12-10，M6 已完成）：`McpProperties` / `McpClientConfig` / `McpClientFactory` / `McpSchemaMapper` / `McpResultMapper` / `McpTool` / `McpToolProvider` / `McpToolInvoker` 均已落地，单测覆盖注册、白名单、撞名（含与本地工具撞名）、fail-fast、分页、关闭与异常翻译。`McpStdioIntegrationTest`（`-Dmcp.it=true`）用独立 JVM 的 fixture server 覆盖真实 stdio、显式 env 透传与真实杀子进程；`McpHttpIntegrationTest` 用嵌入式 Tomcat 覆盖真实 Streamable HTTP。另用 `@modelcontextprotocol/server-filesystem` 1.0.0 + 本地假上游走通了 `POST /chat` 与 `/chat/stream`（`tool_call` → `tool_result` → `content` → `done`），`GET /tools` 返回 `source=mcp:filesystem`。全量 406 项通过（10 项 Redis、3 项 stdio MCP、1 项 HTTP MCP 默认跳过；`-Dmcp.it=true` 时 4 项 MCP 集成也跑）。
 
 ### 7.4 RAG（Redis 向量）
 
@@ -511,7 +522,7 @@ prepare（校验 + system prompt，不变）
 | GET | `/auth/me` | 是 | 当前用户信息 |
 | POST | `/chat` | 是 | 同步对话（请求体带完整 `messages[]`） |
 | POST | `/chat/stream` | 是 | SSE 流式对话（同上）。**已实现** |
-| GET | `/tools` | 是 | 工具清单（本地 + MCP）。**M5 已实现本地工具；M6 追加 MCP** |
+| GET | `/tools` | 是 | 工具清单（本地 + MCP）。本地工具 `source=local`，MCP 工具 `source=mcp:<server>`；**M6 已接入** |
 | POST | `/knowledge/documents` | 是 | 上传文档（multipart/form-data）。**M7，未实现** |
 | GET | `/knowledge/documents` | 是 | 文档列表（仅本人）。**M7，未实现** |
 | DELETE | `/knowledge/documents/{id}` | 是 | 删除文档及向量。**M7，未实现** |
@@ -521,7 +532,7 @@ prepare（校验 + system prompt，不变）
 >
 > **没有 `/sessions`**。聊天历史由客户端保存（§7.5），后端不提供会话读写接口。
 >
-> **当前状态（M5）**：`POST /chat`、`POST /chat/stream`、`GET /tools` 都已实现。上表标了 M7 的 3 条知识库路径**尚未实现**，现在调用统一返回 404 `RESOURCE_NOT_FOUND`。
+> **当前状态（M6）**：`POST /chat`、`POST /chat/stream`、`GET /tools` 都已实现；`/tools` 会列出已注册的本地与 MCP 工具（`source` 区分来源）。上表标了 M7 的 3 条知识库路径**尚未实现**，现在调用统一返回 404 `RESOURCE_NOT_FOUND`。
 
 **对话请求体**（`/chat`、`/chat/stream` 共用，`ChatRequest`）
 
@@ -599,12 +610,21 @@ prepare（校验 + system prompt，不变）
 | `rag.top-k` | 5 | |
 | `rag.chunk-size` / `chunk-overlap` | 500 / 80 | |
 | `rag.index-name` | `idx:chunk` | |
-| `mcp.enabled` | true | |
-| `mcp.servers[].transport` | — | stdio / http |
-| `mcp.tool-timeout` | 30s | |
-| `mcp.allowed-tools` | 空 | 空=全部允许，生产建议白名单 |
-| `tool.allowed-tools` | 空 | 允许模型调用的工具名；空 = 只受注册结果约束（M5 只有 `run_command`） |
+| `mcp.enabled` | true | 总开关；true + 空 `servers` = 不注册任何 MCP 工具 |
+| `mcp.fail-fast` | true | server 初始化失败 → 启动失败；false = 跳过该 server 并 WARN |
+| `mcp.init-timeout` | 30s | `initialize` 握手超时（含 npx 首次下载包）；单次调用仍受 `tool.call-timeout` 约束 |
+| `mcp.allowed-tools` | 空 | 注册期白名单；空 = 全部允许，生产建议显式列出 |
+| `mcp.servers[].name` | — | 诊断名，`[A-Za-z0-9_-]{1,32}` 且唯一；不参与 function name |
+| `mcp.servers[].enabled` | true | 是否连接该 server；false 时跳过校验与连接 |
+| `mcp.servers[].transport` | — | `stdio` / `http`（Streamable HTTP；旧版 SSE 不支持） |
+| `mcp.servers[].command` | — | stdio 启动命令；Windows 上 `npx` 要写 `npx.cmd` |
+| `mcp.servers[].args` | 空 | stdio 启动参数 |
+| `mcp.servers[].env` | 空 | stdio 额外环境变量；不写则只继承 PATH / SystemRoot 等运行必需项 |
+| `mcp.servers[].url` | — | http 地址，必须 `http(s)://` |
+| `mcp.servers[].headers` | 空 | http 请求头，值支持 `${ENV}` 占位 |
+| `tool.allowed-tools` | 空 | 允许模型调用的工具名；空 = 只受注册结果约束（本地工具；MCP 工具还要先过 `mcp.allowed-tools`） |
 | `tool.max-rounds` | 5 | 一次请求里「模型 → 工具」的最大轮次，超过即失败 |
+| `tool.max-calls-per-round` | 4 | 单轮最多执行几个工具调用；超出部分不执行，回一条错误结果给模型 |
 | `tool.call-timeout` | 15s | 单次工具调用上限：执行器中断线程 + 工具内杀进程共用同一个值 |
 | `tool.max-output-chars` | 8000 | 工具输出截断长度（超出部分丢弃并标注） |
 | `tool.shell.enabled` | false | 注册 `run_command` 的开关；关闭时模型看不到它 |
@@ -613,7 +633,7 @@ prepare（校验 + system prompt，不变）
 | `tool.shell.charset` | UTF-8 | 读子进程输出的编码；Windows 控制台常是 GBK，乱码时改这里 |
 | `tool.shell.max-command-chars` | 2000 | 单条命令长度上限（也用于审计日志截断） |
 
-> 现状：`llm.thinking.*` 已绑定并接入请求体（见 §7.2）；`tool.*` 已由 `ToolProperties` 绑定并生效（§7.6）。`rag.*`、`mcp.*` 两组键虽然写进了 `application.yml`，但**还没有任何类绑定或使用它们**（`RagProperties` / `McpProperties` 尚未创建）；现在改这两组配置不会产生任何行为。`llm.embedding-model` / `embedding-dim` 已绑定进 `LlmProperties`，同样等 M7 才用到。
+> 现状：`llm.thinking.*` 已绑定并接入请求体（见 §7.2）；`tool.*` 已由 `ToolProperties` 绑定并生效（§7.6），其中 `tool.max-calls-per-round` 在 M6-0 补上。`mcp.*` 已由 `McpProperties` 绑定并做启动期校验（M6-1），客户端工厂、工具注册与调用均已落地（M6-2 ~ M6-5）：配置 `mcp.servers` 后启动即连接并按 `mcp.allowed-tools` 注册工具。`rag.*` 仍没有类绑定（`RagProperties` 未创建）。`llm.embedding-model` / `embedding-dim` 已绑定进 `LlmProperties`，同样等 M7 才用到。
 
 **多厂商**：新增一家 = 在 `llm.providers` 加一段 + 一个 `XxxApiImpl`（`@ConditionalOnProperty` 用同一前缀），`ApiFactory` 与 Controller 不用改。`llm.providers.<vendor>.enabled=false` 时该实现类不会进容器；`llm.provider` 指向未启用的厂商、或启用厂商的 `api-key` 为空，都在启动期抛异常。
 
@@ -642,7 +662,7 @@ prepare（校验 + system prompt，不变）
 | M3 ✅ | 定 `Api` 契约 → `AbstractApiImpl` 通用逻辑 → `DeepseekApiImpl` 非流式 → `ChatService`（含 `messages[]` 校验）→ `POST /chat`；多厂商配置开关（§9） | 已验收：预置账号登录拿 token；带历史消息的 `POST /chat` 返回答案与思维链；无 token 401；空 messages / 末尾非 user / 超条数 / 超字符 400；上游 5xx 502。已用真实 DeepSeek key 冒烟（`deepseek-chat` / `deepseek-reasoner`），边界错误用假上游覆盖。2026-12-10 复核：`./mvnw test` 229 项全绿（10 项 Redis 集成测试跳过），并用本地假上游端到端复现上述全部验收项 |
 | M4 ✅ | SSE 端点 + 虚拟线程 + `reasoning`/`content` 分流 | 已验收（2026-12-10，本地假上游 + 真实 HTTP）：`curl -N` 按序收到 `reasoning` → `content` → `done`，中文无乱码；无 token 401、空 messages 400（都在建连前，不进 SSE）；上游 500 → 200 + `error`/`LLM_UPSTREAM_ERROR`；上游静默超过 `stream-read-timeout=5s` → `error`/`LLM_TIMEOUT`；持续吐字 15s 的慢流不被 5s 配置掐断（证明读超时是空闲而非总时限）；`curl --max-time 2` 中断后日志只有一条「客户端已断开」，无二次异常。补充验收：心跳配 2s 时，15s 慢流收到 7 条 `:ping` 注释帧且 `done` 之后不再发；system prompt 生效后上游收到的角色序列为 `["system","user"]`（同步与流式一致） |
 | M5 ✅ | `ReActLoop` + 首个本地 `Tool`（`run_command`，注册进 `ToolRegistry`）+ 模型侧 `tools` / `tool_calls` 接线 | 已验收（2026-12-10）：真实 DeepSeek key 下模型自主发起 `run_command`，SSE 按 `tool_call` → `tool_result` → `content` → `done` 输出，最终回答基于工具结果；关掉开关时 `tools` 为空；白名单、元字符、超时、轮次超限都有确定行为；`./mvnw test` 337 项全绿（10 项 Redis 集成测试跳过）。真实冒烟还发现并修掉了 thinking 模式要求回传 `reasoning_content` 的 400。**同日复核**：补 4 项对抗性测试，修掉「流式正文未随 assistant 回放」「工具失败后 `tool_call` 悬空」「ShellTool 输出被执行器二次截断」三处问题，并再次用真实 key 冒烟；全量 341 项全绿 |
-| M6 | MCP provider/invoker + 白名单 + 审计 | 接入 filesystem server 成功调用 |
+| M6 ✅ | MCP 外部工具接入：`McpProperties` / `McpClientConfig` / `McpToolProvider` / `McpToolInvoker`，stdio + http、双层白名单、审计、stdio 环境隔离 | 已验收（2026-12-10）：真实 filesystem MCP server（stdio）+ 本地假上游；`/tools` 出 `list_directory@mcp:filesystem`；`/chat` 与 `/chat/stream` 均基于工具结果；`McpStdioIntegrationTest`（`-Dmcp.it=true`）覆盖真实 stdio、显式 env 与杀进程；`McpHttpIntegrationTest` 覆盖真实 Streamable HTTP；全量 406 项通过（10 项 Redis + 3 项 stdio MCP + 1 项 HTTP MCP 默认跳过） |
 | M7 | `TextParserImpl` + `ParserFactory.get` + `IngestionService` + `RetrievalService` + `Citation` | 上传 md 后回答能引用原文 |
 | M8 | 限流（按 userId）+ 上下文限额调优（**无服务端会话持久化**，历史由客户端持有） | 超频请求被拒；同一用户连续请求之间无残留状态 |
 
@@ -665,7 +685,28 @@ prepare（校验 + system prompt，不变）
 - 轮次超限 → `error` 事件 / 同步 502，码 `TOOL_LOOP_EXCEEDED`。
 - `./mvnw test` 全绿；新增单测覆盖切参、白名单、元字符、截断、超时、轮次上限、`tool_calls` 聚合。
 
-> **提交状态**：M0 = `4cd28c8`、`d6b5c6f`；M1 = `19cf76c`、`419c5a1`；M2 = `d977c6c`；M3 = `15d2cbf`；M4 = `5d237b8`。M5 已完成，改动仍在工作区，尚未提交。
+**M6 执行流程（2026-12-10，M6-0 ~ M6-7 全部完成）**
+
+1. ✅ **单轮上限（M6-0）**：`tool.max-calls-per-round`（默认 4）；`ReActLoop` 同步/流式封顶，超出不执行、补错误结果。
+2. ✅ **配置（M6-1）**：`McpProperties` + `McpServerTransport`；`mcp.fail-fast` / `init-timeout` / `servers[].enabled/env/headers`；删 `mcp.tool-timeout`。
+3. ✅ **客户端工厂（M6-2）**：`SdkMcpClientFactory` 支持 stdio / Streamable HTTP；`ConfinedStdioClientTransport` 清环境，只继承运行必需变量；stderr 消费。
+4. ✅ **映射（M6-3）**：`McpSchemaMapper` 把 SDK schema 重新序列化；`McpResultMapper` 文本拼接、图片/二进制只占位、`structuredContent` 追加。
+5. ✅ **注册（M6-4）**：`McpToolProvider` 在 `SmartInitializingSingleton` 阶段连接、分页 `tools/list`、`mcp.allowed-tools` 过滤、非法名跳过、撞名失败、`@PreDestroy` 关闭。
+6. ✅ **调用与审计（M6-5）**：`McpToolInvoker` 把 JSON-RPC 错误翻成 `isError` 结果、传输/超时翻成 `TOOL_CALL_FAILED` / `TOOL_TIMEOUT`；`ToolExecutor` 审计带 `source`；`/tools` 返回 `source`。
+7. ✅ **集成测试（M6-6）**：`McpStdioIntegrationTest` + `McpFixtureServer`（独立 JVM），覆盖注册、调用、`isError`、截断、图片占位、显式 `env` 透传、真实杀子进程后的有界失败、子进程退出；`McpHttpIntegrationTest` 用嵌入式 Tomcat 覆盖真实 Streamable HTTP 的初始化、`tools/list`、自定义 header 与 `tools/call`。
+8. ✅ **文档与冒烟（M6-7）**：README / AGENT / 提示词 / 示例 profile 同步；真实 filesystem server + 假上游走通 `/chat` 与 `/chat/stream`。
+
+**M6 验收**
+
+- `GET /tools` 返回 `list_directory` 且 `source=mcp:filesystem`；未列入 `mcp.allowed-tools` 的工具不注册。
+- `POST /chat`：假上游发起 `list_directory` → 工具返回目录内容 → 最终答案基于结果。
+- `POST /chat/stream`：`tool_call` → `tool_result` → `content` → `done`，中文无乱码。
+- 工具审计：`user=<uuid>, tool=list_directory, source=mcp:filesystem, ...`。
+- fixture 集成测试验证：图片只出占位符、10000 字符被截断、`isError` 透传、stdio 子进程读不到 `LLM_API_KEY` / `JWT_SECRET`、显式 `env` 能传进子进程、关闭后子进程退出。
+- 真实杀 stdio 子进程：Windows 实测在 `tool.call-timeout` 后返回 `TOOL_TIMEOUT`；也可能立即抛 `TOOL_CALL_FAILED`。两者都属有界失败，不会挂死。
+- `./mvnw test` 406 项（14 项跳过）；`./mvnw test -Dmcp.it=true` 406 项（10 项跳过）。
+
+> **提交状态**：M0 = `4cd28c8`、`d6b5c6f`；M1 = `19cf76c`、`419c5a1`；M2 = `d977c6c`；M3 = `15d2cbf`；M4 = `5d237b8`；M5 = `eaf1b35`（提交信息写的是 m4）。**M6 已完成，改动仍在工作区，尚未提交。**
 
 ---
 
@@ -696,4 +737,15 @@ prepare（校验 + system prompt，不变）
 | 21 | **终端工具能读进程环境变量**：`ProcessBuilder` 默认继承环境，`env` / `printenv` / `set` 一条命令就能把 `LLM_API_KEY`、`JWT_SECRET` 打给模型。白名单里别放这类命令；真要用环境，先决定要不要在 `ShellTool` 里清空环境 |
 | 22 | **thinking 模式下带 `tool_calls` 的 assistant 消息必须回传 `reasoning_content`**：漏了会 400，而且要到第二轮才报错，看起来像工具坏了。改动 `toWireMessages` 或 `ReActLoop` 的 reasoning 累积时要一起想；`reasoning_effort=none` 时没这个要求 |
 | 23 | **白名单里放解释器等于拆掉闸门**：`bash -c` / `cmd /c` / `powershell -Command` / `python -c` / `node -e` 一条命令就能执行任意代码，`allowed-commands` 只比 argv[0]，挡不住参数里的代码；`env` / `printenv` / `set` 则直接打印 `LLM_API_KEY`、`JWT_SECRET`。白名单只放参数可控、行为可预期的具体命令 |
-| 24 | **单轮工具调用条数没有上限**：模型一次可以要求 N 个调用，`ReActLoop` 逐条执行，最坏 N × `tool.call-timeout`；`max-rounds` 只限轮次、不减条数。接 MCP 前补 `tool.max-calls-per-round`（超出部分给错误结果，别执行） |
+| 24 | **单轮工具调用条数上限**（M6-0 已补）：模型一次可以要求 N 个调用，`ReActLoop` 逐条执行，最坏 N × `tool.call-timeout`；`max-rounds` 只限轮次、不减条数。现由 `tool.max-calls-per-round`（默认 4）封顶，超出部分不执行、回一条错误结果给模型 |
+| 25 | **Windows 上 `command: npx` 起不来**：实测 `ProcessBuilder("npx")` → `CreateProcess error=2`，`npx.cmd` 正常。stdio 配置在 Windows 必须写 `npx.cmd`（或 `cmd /c npx`）；Linux/macOS 写 `npx`。别在代码里做跨平台猜测 |
+| 26 | **`npx -y` 首次运行要下载包**：需要网络，可能超过 `mcp.init-timeout`；npm cache 目录不可写会直接 EPERM。部署时预热一次，或把 cache 指到可写目录，再调大 `init-timeout` |
+| 27 | **stdio 的 stderr 必须有人读**：不消费会把管道写满、子进程阻塞。SDK 默认逐行打 INFO 很吵，`SdkMcpClientFactory` 降到 DEBUG；排障时打开 `logging.level.com.agent.agent.adapter.mcp=DEBUG` |
+| 28 | **MCP 子进程会继承环境变量**：不处理就能读到 `LLM_API_KEY` / `JWT_SECRET`（同 #21）。`ConfinedStdioClientTransport` 只保留运行必需的变量；要传业务变量走 `mcp.servers[].env` |
+| 29 | **MCP server 是外部信任边界**：stdio 意味着任意本地进程，http 意味着远端返回的文本可以带提示词注入。只接可信 server；`mcp.allowed-tools` 生产环境用显式白名单，别留空 |
+| 30 | **MCP 工具名来自外部**：非法名跳过并 WARN、撞名启动失败。注册成功只代表模型能拼对名字，不代表这个工具该被调用；写操作类工具在提示词里要求用户明确授权 |
+| 31 | **没有热更新**：server 挂了 / `tools/list` 变了都要重启；调用期失败：传输异常 → `TOOL_CALL_FAILED`，stdio 子进程被杀时 Windows 实测在 `tool.call-timeout` 后返回 `TOOL_TIMEOUT`（也可能立即 `TOOL_CALL_FAILED`），有界、不挂死，不自动重连。多实例部署时每个实例各自起 stdio 子进程 |
+| 32 | **超时只有一个旋钮**：`tool.call-timeout` 同时约束 `run_command` 和 MCP 工具；MCP 慢工具要调大它，本地命令也会跟着变宽松。真需要分开时再加 `tool.timeouts.<name>`，不要在 M6 里加回 `mcp.tool-timeout` |
+| 33 | **`McpSyncClient` 是阻塞外观，内部仍是 Reactor**：业务代码只调 sync API，禁止在 `adapter/mcp` 里写 `Mono` / `Flux`；线程模型仍是「一次工具调用一条虚拟线程」 |
+| 34 | **关停顺序**：`@PreDestroy` 先 unbind 再关 client，异常也要关；否则 stdio 的 node 子进程会变成孤儿，占着端口/文件。启动失败时也要关闭已经连上的前序 client |
+| 35 | **二进制内容不进上下文**：图片/音频只放占位符。MCP server 返回 base64 图片时，若原样回灌，一次就能吃掉整个 8000 字输出预算 |

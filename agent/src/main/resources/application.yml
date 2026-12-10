@@ -89,15 +89,18 @@ rag:
 
 mcp:
   enabled: true
-  tool-timeout: 30s
-  allowed-tools: []          # 空 = 全部允许；建议显式白名单
-  servers: []                # {name, transport(stdio|http), command, args, url}
+  fail-fast: true            # server 初始化失败 → 启动失败；false = 跳过该 server，其余照常
+  init-timeout: 30s          # initialize 握手（含 npx 首次下载包）；单次工具调用仍受 tool.call-timeout 约束
+  allowed-tools: []          # 空 = 全部允许；非空 = 只注册这些（按 MCP 原名），建议显式白名单
+  servers: []                # {name, transport(stdio|http), command, args, env, url, headers, enabled}
+                             # stdio 的 command 在 Windows 上要写 npx.cmd，Linux/macOS 写 npx
 
 # 本地工具（M5）：默认全关。开启终端前先把 allowed-commands 想清楚——
 # 白名单 + 拒绝 shell 元字符是唯一的闸门（见 AGENT.md §7.6）。
 tool:
   allowed-tools: []          # 空 = 只受注册结果约束；M5 只有 run_command
   max-rounds: 5              # 一次请求里「模型 → 工具」的最大轮次
+  max-calls-per-round: 4     # 单轮最多执行几个工具调用；超出部分不执行，给模型错误结果
   call-timeout: 15s          # 单次工具调用上限（执行器中断 + 工具内杀进程共用）
   max-output-chars: 8000     # 工具输出截断长度
   shell:

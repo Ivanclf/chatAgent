@@ -29,6 +29,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -49,8 +50,12 @@ class ReActLoopTest {
     private ToolExecutor toolExecutor;
 
     private ReActLoop loop(int maxRounds) {
+        return loop(maxRounds, 4);
+    }
+
+    private ReActLoop loop(int maxRounds, int maxCallsPerRound) {
         return new ReActLoop(llmClient, toolExecutor,
-                new ToolProperties(List.of(), maxRounds, Duration.ofSeconds(5), 8_000, null));
+                new ToolProperties(List.of(), maxRounds, maxCallsPerRound, Duration.ofSeconds(5), 8_000, null));
     }
 
     private static ToolCall call(String id) {
@@ -295,5 +300,72 @@ class ReActLoopTest {
                     assertThat(finished.result().isError()).isTrue();
                     assertThat(finished.result().content()).contains("超过最大工具轮次");
                 });
+    }
+
+    @Test
+    void syncCapsCallsPerRoundAndExplainsWhy() {
+        ToolCall first = call("c1");
+        ToolCall second = call("c2");
+        ToolCall third = call("c3");
+        when(llmClient.chat(any(ChatCommand.class))).thenReturn(
+                wantsTools(first, second, third), reply("done"));
+        when(toolExecutor.execute(first)).thenReturn(ToolResult.ok("A"));
+        when(toolExecutor.execute(second)).thenReturn(ToolResult.ok("B"));
+
+        ChatResult result = loop(3, 2).chat(new ChatCommand(List.of(Message.user("hi"))));
+
+        assertThat(result.message().content()).isEqualTo("done");
+        verify(toolExecutor).execute(first);
+        verify(toolExecutor).execute(second);
+        verify(toolExecutor, never()).execute(third);
+
+        ArgumentCaptor<ChatCommand> captor = ArgumentCaptor.forClass(ChatCommand.class);
+        verify(llmClient, times(2)).chat(captor.capture());
+        List<Message> secondRound = captor.getAllValues().get(1).messages();
+        assertThat(secondRound).filteredOn(message -> message.role() == Message.Role.TOOL)
+                .hasSize(3)
+                .extracting(Message::toolCallId)
+                .containsExactly("c1", "c2", "c3");
+        assertThat(secondRound).filteredOn(message -> message.role() == Message.Role.TOOL)
+                .extracting(Message::content)
+                .anySatisfy(content -> assertThat(content).contains("单轮工具调用超过上限"));
+    }
+
+    @Test
+    void streamCapsCallsPerRoundAndStillAnswersEveryToolCall() {
+        ToolCall first = call("c1");
+        ToolCall second = call("c2");
+        ToolCall third = call("c3");
+        AtomicInteger round = new AtomicInteger();
+        doAnswer(invocation -> {
+            Consumer<AgentEvent> sink = invocation.getArgument(1);
+            if (round.getAndIncrement() == 0) {
+                sink.accept(new AgentEvent.ToolCallRequested(first));
+                sink.accept(new AgentEvent.ToolCallRequested(second));
+                sink.accept(new AgentEvent.ToolCallRequested(third));
+            } else {
+                sink.accept(new AgentEvent.Done("stop"));
+            }
+            return null;
+        }).when(llmClient).chatStream(any(ChatCommand.class), any());
+        when(toolExecutor.execute(first)).thenReturn(ToolResult.ok("A"));
+        when(toolExecutor.execute(second)).thenReturn(ToolResult.ok("B"));
+
+        List<AgentEvent> events = new ArrayList<>();
+        loop(3, 2).stream(new ChatCommand(List.of(Message.user("hi"))), events::add);
+
+        verify(toolExecutor, never()).execute(third);
+        List<AgentEvent.ToolCallFinished> finished = events.stream()
+                .filter(AgentEvent.ToolCallFinished.class::isInstance)
+                .map(AgentEvent.ToolCallFinished.class::cast)
+                .toList();
+        assertThat(finished).hasSize(3);
+        assertThat(finished).extracting(AgentEvent.ToolCallFinished::callId)
+                .containsExactly("c1", "c2", "c3");
+        assertThat(finished.get(2).result().isError()).isTrue();
+        assertThat(finished.get(2).result().content()).contains("单轮工具调用超过上限");
+        // 超限的调用也补了结果，done 仍然只有最后一条
+        assertThat(events).filteredOn(event -> event instanceof AgentEvent.Done).hasSize(1);
+        assertThat(events.get(events.size() - 1)).isInstanceOf(AgentEvent.Done.class);
     }
 }

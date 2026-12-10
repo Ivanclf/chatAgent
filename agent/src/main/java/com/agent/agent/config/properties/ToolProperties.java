@@ -20,16 +20,23 @@ import java.util.Objects;
  *
  * @param allowedTools   允许模型调用的工具名；空 = 不额外限制（按注册结果）
  * @param maxRounds      一次请求里「模型 → 工具」的最大轮次
+ * @param maxCallsPerRound 单轮里最多执行几个工具调用；超出部分不执行，直接给模型错误结果
  * @param callTimeout    单次工具调用的硬超时（执行器中断 + 工具内杀进程共用）
  * @param maxOutputChars 工具输出保留的最大字符数，超出截断
  * @param shell          终端工具配置
  */
 @ConfigurationProperties(prefix = "tool")
-public record ToolProperties(List<String> allowedTools, Integer maxRounds, Duration callTimeout,
-                             Integer maxOutputChars, Shell shell) {
+public record ToolProperties(List<String> allowedTools, Integer maxRounds, Integer maxCallsPerRound,
+                             Duration callTimeout, Integer maxOutputChars, Shell shell) {
 
     /** 默认轮次：够「看一眼 → 再确认一眼」，又不至于让一次请求无限烧 token。 */
     public static final int DEFAULT_MAX_ROUNDS = 5;
+
+    /**
+     * 默认单轮调用条数：模型偶尔会一次要求读多个文件，4 条够用；
+     * MCP 接进来后，单轮条数直接放大最坏耗时（N × 超时），必须有上限。
+     */
+    public static final int DEFAULT_MAX_CALLS_PER_ROUND = 4;
 
     /** 默认单次调用超时。 */
     public static final Duration DEFAULT_CALL_TIMEOUT = Duration.ofSeconds(15);
@@ -40,6 +47,9 @@ public record ToolProperties(List<String> allowedTools, Integer maxRounds, Durat
     public ToolProperties {
         allowedTools = normalizeNames(allowedTools);
         maxRounds = (maxRounds == null || maxRounds <= 0) ? DEFAULT_MAX_ROUNDS : maxRounds;
+        maxCallsPerRound = (maxCallsPerRound == null || maxCallsPerRound <= 0)
+                ? DEFAULT_MAX_CALLS_PER_ROUND
+                : maxCallsPerRound;
         callTimeout = (callTimeout == null || callTimeout.isZero() || callTimeout.isNegative())
                 ? DEFAULT_CALL_TIMEOUT
                 : callTimeout;

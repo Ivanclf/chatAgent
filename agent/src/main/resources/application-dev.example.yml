@@ -20,3 +20,13 @@ llm:
       # 本机开发 key：复制本文件为 application-dev.yml 后换成真实值；
       # 占位符不改的话 /chat 会被上游判 401。
       api-key: sk-change-me
+
+# MCP 外部工具（M6）：只列白名单，别把整个 server 的工具集都放给模型。
+# Windows 用 npx.cmd；Linux/macOS 用 npx。首次启动会下载包，需要网络。
+# mcp:
+#   allowed-tools: [list_directory, read_file]
+#   servers:
+#     - name: filesystem
+#       transport: stdio
+#       command: npx.cmd
+#       args: ["-y", "@modelcontextprotocol/server-filesystem", "C:/path/to/workspace"]

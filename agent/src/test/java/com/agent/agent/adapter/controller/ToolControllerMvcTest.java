@@ -48,10 +48,21 @@ class ToolControllerMvcTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].name").value("run_command"))
                 .andExpect(jsonPath("$[0].description").value("run_command 的说明"))
+                .andExpect(jsonPath("$[0].source").value("local"))
                 // schema 原文是字符串，接口必须把它还原成对象，客户端才不用二次解析
                 .andExpect(jsonPath("$[0].parameters.type").value("object"))
                 .andExpect(jsonPath("$[0].parameters.required[0]").value("command"))
                 .andExpect(jsonPath("$[0].parameters.properties.command.type").value("string"));
+    }
+
+    @Test
+    void exposesMcpToolSource() throws Exception {
+        registry.register(tool("read_file", SCHEMA, "mcp:filesystem"));
+
+        mockMvc.perform(get("/api/v1/tools"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].name").value("read_file"))
+                .andExpect(jsonPath("$[0].source").value("mcp:filesystem"));
     }
 
     @Test
@@ -72,6 +83,10 @@ class ToolControllerMvcTest {
     }
 
     private static Tool tool(String name, String schema) {
+        return tool(name, schema, "local");
+    }
+
+    private static Tool tool(String name, String schema, String source) {
         return new Tool() {
             @Override
             public String name() {
@@ -86,6 +101,11 @@ class ToolControllerMvcTest {
             @Override
             public String parametersSchema() {
                 return schema;
+            }
+
+            @Override
+            public String source() {
+                return source;
             }
 
             @Override

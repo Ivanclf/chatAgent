@@ -174,7 +174,7 @@ class ShellToolTest {
 
     private static ToolProperties properties(boolean enabled, List<String> allowed, Path workDir,
                                              Duration timeout, int maxOutputChars) {
-        return new ToolProperties(List.of(), 5, timeout, maxOutputChars,
+        return new ToolProperties(List.of(), 5, null, timeout, maxOutputChars,
                 new ToolProperties.Shell(enabled, allowed, workDir.toString(), "UTF-8", 2_000));
     }
 
