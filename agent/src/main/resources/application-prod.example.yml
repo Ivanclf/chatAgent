@@ -12,3 +12,9 @@ auth:
       password: ${ADMIN_PASSWORD}
     - username: alice
       password: ${ALICE_PASSWORD}
+
+llm:
+  providers:
+    deepseek:
+      # 生产 key 只走环境变量；未注入时启动直接失败
+      api-key: ${LLM_API_KEY}

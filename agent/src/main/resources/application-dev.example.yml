@@ -13,3 +13,10 @@ auth:
       password: change-me
     - username: alice
       password: change-me
+
+llm:
+  providers:
+    deepseek:
+      # 本机开发 key：复制本文件为 application-dev.yml 后换成真实值；
+      # 占位符不改的话 /chat 会被上游判 401。
+      api-key: sk-change-me

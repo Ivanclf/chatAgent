@@ -65,4 +65,13 @@ class AuthConfigTest {
         mockMvc.perform(get("/api/v1/auth/register"))
                 .andExpect(status().isUnauthorized());
     }
+
+    @Test
+    void chatEndpointRequiresToken() throws Exception {
+        mockMvc.perform(post("/api/v1/chat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTH_TOKEN_MISSING"));
+    }
 }

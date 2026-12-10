@@ -58,10 +58,13 @@ chat:
   max-context-chars: 100000  # 所有 content 合计字符上限
 
 llm:
-  provider: deepseek         # 对应 Api.provider()，工厂按业务名索引
-  base-url: ${LLM_BASE_URL:https://api.deepseek.com}
-  api-key: ${LLM_API_KEY:}
-  model: ${LLM_MODEL:deepseek-chat}
+  provider: deepseek         # 实际调用的厂商，必须是 providers 里 enabled=true 的键
+  providers:
+    deepseek:
+      enabled: true          # false = 不加载该厂商实现类（@ConditionalOnProperty）
+      base-url: ${LLM_BASE_URL:https://api.deepseek.com}
+      api-key: ${LLM_API_KEY:}   # 本机开发可写在 application-dev.yml（已被 gitignore）
+      model: ${LLM_MODEL:deepseek-chat}
   embedding-model: ${LLM_EMBEDDING_MODEL:}
   embedding-dim: 1536        # 必须与 Redis 向量索引维度一致
   timeout: 60s               # 非流式读超时

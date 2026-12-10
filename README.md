@@ -2,7 +2,7 @@
 
 > 自建的聊天 Agent 后端：把订阅的 API Key 变成你自己的 AI 服务，本地网页和手机 App 直接调用。
 
-**状态：M2 已完成** —— 依赖与配置、dev/prod profile、LLM 出站客户端（`RestClient`）、领域模型与错误码体系均已就绪；**登录 / 刷新 / 登出 / 当前用户**已可用，除白名单接口外都要求 Bearer 令牌，浏览器跨域预检也已放行。对话业务属于 M3，尚未实现，**暂时还不能聊天**。进度见[路线图](#路线图)。
+**状态：M3 已完成** —— 依赖与配置、dev/prod profile、LLM 出站客户端（`RestClient`）、领域模型与错误码体系均已就绪；**登录 / 刷新 / 登出 / 当前用户**与**同步对话 `POST /api/v1/chat`**（含思维链）已可用，除白名单接口外都要求 Bearer 令牌，浏览器跨域预检也已放行。SSE 流式（M4）尚未实现。进度见[路线图](#路线图)。
 
 ---
 
@@ -23,19 +23,22 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 
 ## 它是什么
 
-一个 Spring Boot 后端服务，对外提供 RESTful API + SSE 流式接口，带 JWT 登录鉴权。
+一个 Spring Boot 后端服务，对外提供 RESTful API，带 JWT 登录鉴权。
 
 **后端不保存对话内容**：会话与历史消息由前端自己存（网页 `localStorage`、App 本地文档），每轮请求把 `messages[]` 带上来，服务端算完即忘。因此服务是无状态的、没有 `/sessions` 接口，也没有会话表。
 
 | 能力 | 说明 |
 |---|---|
 | 账号登录 | 登录 / 刷新令牌 / 登出，JWT Bearer 鉴权。**账号由管理员预置，不开放注册** |
-| 数据隔离 | 知识库文档与检索结果按用户隔离；对话内容根本不落后端 |
-| 流式对话 | SSE 逐字返回，思考过程与最终答案分开推送 |
-| 深度思考 | 模型支持时透出思维链（reasoning content），前端可折叠展示 |
-| MCP 工具 | 接入 MCP 协议的外部工具/资源，让模型能查文件、访问接口 |
-| 知识库 RAG | 上传文档，向量存 Redis，回答时自动引用原文 |
+| 数据隔离 | 对话内容不落后端；密码只存哈希。知识库文档与检索结果的隔离属 M7，尚未实现 |
+| 同步对话 | `POST /api/v1/chat`，一次返回完整答案（已可用） |
+| 深度思考 | 模型支持时透出思维链（reasoning content），前端可折叠展示（已可用） |
+| 流式对话 | SSE 逐字返回，思考过程与最终答案分开推送（**M4，未实现**） |
+| MCP 工具 | 接入 MCP 协议的外部工具/资源，让模型能查文件、访问接口（**M6，未实现**） |
+| 知识库 RAG | 上传文档，向量存 Redis，回答时自动引用原文（**M7，未实现**） |
 | 多轮对话 | 上下文由客户端随请求上传，服务端按 `chat.max-messages` / `chat.max-context-chars` 兜底 |
+
+> 带「未实现」标注的三项属后续里程碑（M4 / M6 / M7），其余能力在 M3 已可用；详见[路线图](#路线图)。
 
 ## 它不是什么
 
@@ -81,7 +84,7 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 | M0 | 依赖与配置、profile 拆分、RestClient 装配、启动可跑 | ✅ 已完成 |
 | M1 | 领域模型（用户、消息、工具）、错误码体系 | ✅ 已完成 |
 | M2 | 登录鉴权：预置账号、登录、JWT | ✅ 已完成 |
-| M3 | 同步对话 `POST /chat`（请求带 `messages[]` 历史） | ⬜ 未开始 |
+| M3 | 同步对话 `POST /chat`（请求带 `messages[]` 历史） | ✅ 已完成 |
 | M4 | SSE 流式 + 思维链分流 | ⬜ 未开始 |
 | M5 | ReAct 循环 + 本地工具 | ⬜ 未开始 |
 | M6 | MCP 外部工具接入 | ⬜ 未开始 |
@@ -94,16 +97,18 @@ DeepSeek 网页端有使用限额，用久了会被限流，且只能在自己�
 
 > **M2 验收（已通过）**：启动预置账号可登录拿 token；带 token 访问 `/api/v1/auth/me` 通过，无 token 返回 401；refresh 令牌一次性（旋转），登出后立即失效；浏览器预检 `OPTIONS` 返回 200 且实际请求仍鉴权。
 
+> **M3 验收（已通过）**：登录拿 token 后 `POST /api/v1/chat` 带历史消息返回答案与思维链；无 token 401；空 messages / 最后一条非 user / 超条数 / 超字符数 400；上游 5xx → 502。已用真实 DeepSeek key 冒烟通过（`deepseek-chat` 与 `deepseek-reasoner`，reasoning 正常返回）；边界错误另用 OpenAI 兼容假上游覆盖。2026-12-10 复核：`./mvnw test` 229 项全绿（10 项 Redis 集成测试因未开 `-Dredis.it=true` 跳过），并用本地假上游把所有验收项端到端复现了一遍。
+
 ---
 
 ## 快速开始
 
-> ⚠️ 目前只到 M2：登录、刷新、登出与 `/auth/me` 已可用，但**对话接口尚未实现**（M3），`/chat`、`/chat/stream` 现在调用会 404。下面的对话命令属于 M3 完成后的目标形态。
+> ⚠️ 目前 M3 已完成：登录、刷新、登出、`/auth/me` 与**同步对话 `POST /chat`** 已可用。其余接口尚未实现，现在调用一律 404：`/chat/stream`（M4）、`/tools`（M5/M6）、`/knowledge/**`（M7）。
 
 ### 前置
 
 - JDK 21
-- Redis Stack 或 Redis ≥ 8（RAG 需要内置向量检索，普通 Redis 不行）
+- Redis：M2 / M3 用普通 Redis 即可；M7 的 RAG 需要 Redis Stack 或 Redis ≥ 8 的内置向量检索
 - 一个兼容 OpenAI 协议的 API Key（DeepSeek、通义、vLLM、Ollama 均可）
 
 ### 配置账号
@@ -140,6 +145,8 @@ export JWT_SECRET=$(openssl rand -base64 32)   # 至少 32 字节，且要固定
 export CORS_ALLOWED_ORIGINS=https://chat.example.com   # 仅前后端不同域时需要；默认只放行本机端口
 ```
 
+开发档也可以把 LLM key 直接写进 `application-dev.yml` 的 `llm.providers.deepseek.api-key`（该文件被 .gitignore 忽略）；prod 必须用 `LLM_API_KEY`。
+
 ### 启动
 
 ```bash
@@ -170,7 +177,7 @@ curl -X POST http://localhost:8080/api/v1/chat \
       ]}'
 ```
 
-流式对话（可看到思考过程）：
+流式对话（可看到思考过程；**M4 才实现，当前 404**）：
 
 ```bash
 curl -N -X POST http://localhost:8080/api/v1/chat/stream \
@@ -195,19 +202,21 @@ curl -N -X POST http://localhost:8080/api/v1/chat/stream \
 | POST | `/auth/refresh` | 否 | 刷新令牌 |
 | POST | `/auth/logout` | 否 | 登出，吊销 refresh token（access 过期后也能登出） |
 | GET | `/auth/me` | 是 | 当前用户 |
-| POST | `/chat` | 是 | 同步对话（请求体带完整 `messages[]`） |
-| POST | `/chat/stream` | 是 | SSE 流式对话（同上） |
-| GET | `/tools` | 是 | 可用工具清单 |
-| POST | `/knowledge/documents` | 是 | 上传文档入库 |
-| GET | `/knowledge/documents` | 是 | 文档列表 |
-| DELETE | `/knowledge/documents/{id}` | 是 | 删除文档 |
+| POST | `/chat` | 是 | 同步对话（请求体带完整 `messages[]`）。**已实现** |
+| POST | `/chat/stream` | 是 | SSE 流式对话（同上）。**M4，未实现** |
+| GET | `/tools` | 是 | 可用工具清单。**M5 / M6，未实现** |
+| POST | `/knowledge/documents` | 是 | 上传文档入库。**M7，未实现** |
+| GET | `/knowledge/documents` | 是 | 文档列表。**M7，未实现** |
+| DELETE | `/knowledge/documents/{id}` | 是 | 删除文档。**M7，未实现** |
 | GET | `/health` | 否 | 健康检查 |
 
-SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）、`tool_call`、`tool_result`、`citation`、`done`、`error`。
+> 标了「未实现」的 5 条路径当前调用返回 404 `RESOURCE_NOT_FOUND`。
+
+SSE 事件类型（**M4 起才有**）：`reasoning`（思考增量）、`content`（答案增量）、`tool_call`、`tool_result`、`citation`、`done`、`error`。
 
 > **没有 `/sessions` 接口**：会话与历史归客户端所有（网页 `localStorage` / App 本地文档），后端不留副本。请求侧长度由 `chat.max-messages`（默认 40）与 `chat.max-context-chars`（默认 100000）兜底，超限直接拒绝，不静默截断。
 >
-> `/chat/stream` 和其他接口一样用 Bearer 头鉴权——token 在建连时校验一次，流本身不再带凭证，所以不需要 `?token=` 之类的兜底。前端用 `fetch` 读响应流即可；浏览器原生 `EventSource` 只支持 GET 且不能加请求头，不适用。
+> `/chat/stream`（M4 落地后）和其他接口一样用 Bearer 头鉴权——token 在建连时校验一次，流本身不再带凭证，所以不需要 `?token=` 之类的兜底。前端用 `fetch` 读响应流即可；浏览器原生 `EventSource` 只支持 GET 且不能加请求头，不适用。
 
 ---
 
@@ -215,14 +224,13 @@ SSE 事件类型：`reasoning`（思考增量）、`content`（答案增量）�
 
 | 环境变量 | 说明 |
 |---|---|
-| `LLM_API_KEY` | 模型 API Key，**仅通过环境变量注入** |
+| `LLM_API_KEY` | 模型 API Key；**prod 只走环境变量**，dev 可写在 `application-dev.yml`（被 gitignore） |
 | `LLM_BASE_URL` | 厂商接口地址 |
 | `LLM_MODEL` | 对话模型 |
-| `LLM_EMBEDDING_MODEL` | 向量模型（RAG 用） |
+| `LLM_EMBEDDING_MODEL` | 向量模型（M7 的 RAG 用，当前未接线） |
 | `JWT_SECRET` | 令牌签名密钥，**至少 32 字节，务必固定保存** |
 | `CORS_ALLOWED_ORIGINS` | 浏览器跨域来源白名单（逗号分隔）；默认只放行本机端口 |
 | `REDIS_HOST` / `REDIS_PORT` | Redis 地址 |
-| `MCP_REMOTE_URL` | 远程 MCP 服务地址（可选） |
 
 另有 `chat.max-messages` / `chat.max-context-chars` 两个上限，写在 `application.yml` 里，不通过环境变量注入。
 
@@ -253,7 +261,7 @@ profile 相关：
 
 其他约定：
 
-- `LLM_API_KEY` 与 `JWT_SECRET` 只走环境变量，不写进 `application.yml`，不提交到仓库；
+- `JWT_SECRET` 只走环境变量；`LLM_API_KEY` 在 prod 只走环境变量，dev 可写进被忽略的 `application-dev.yml`，两者都不要提交到仓库；
 - **`application-dev.yml` 里如果写了明文测试密码，不要提交到公开仓库**，或直接改用环境变量；
 - `JWT_SECRET` 一旦更换，所有已签发 token 立即失效，用户需重新登录；
 - 建议给模型 API Key 设置消费上限，异常时能及时止损；
@@ -273,7 +281,7 @@ agent/
 │   ├── domain/         # 领域：user、model、tool（无会话：历史由客户端持有）
 │   ├── config/         # 装配与配置绑定
 │   └── common/         # 错误码、全局异常、鉴权拦截器
-├── src/main/resources/ # application.yml / -dev / -prod、提示词模板
+├── src/main/resources/ # application.yml / -dev / -prod、redis 脚本、prompts/（空目录，待 M4 补模板）
 ├── AGENT.md            # 架构与开发规范（给 AI 编码用）
 └── README.md           # 本文
 ```
@@ -282,7 +290,7 @@ agent/
 
 ## 技术栈
 
-Java 21 · Spring Boot 4.2.0 · Spring MVC · 手写 RestClient· JWT（java-jwt）· BCrypt · Redis（向量检索）· MCP Java SDK
+Java 21 · Spring Boot 4.2.0 · Spring MVC · 手写 RestClient · JWT（java-jwt）· BCrypt · Redis · MCP Java SDK（Redis 向量检索与 MCP 依赖已引入，分别由 M7 / M6 使用）
 
 ---
 

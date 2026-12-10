@@ -47,4 +47,13 @@ class LlmConfigTest {
         assertThat(llmProperties.timeout()).isEqualTo(Duration.ofSeconds(60));
         assertThat(llmProperties.streamReadTimeout()).isEqualTo(Duration.ofSeconds(300));
     }
+
+    @Test
+    void providerConfigIsBoundFromYaml() {
+        // 守住 llm.providers.<vendor> 的绑定：Map 绑定坏掉时这里先红，
+        // 而不是等 DeepseekApiImpl 构造期才发现 provider 为 null
+        assertThat(llmProperties.providers()).containsKey("deepseek");
+        assertThat(llmProperties.activeProvider()).isNotNull();
+        assertThat(llmProperties.activeProvider().apiKey()).isNotBlank();
+    }
 }
